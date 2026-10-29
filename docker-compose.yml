@@ -8,6 +8,12 @@ services:
     container_name: rag-platform
     ports:
       - "7860:7860"  # Web UI (rag web) — published for `docker-compose run --service-ports`
+    # Injected into the running container from the host's .env at
+    # `docker compose up`/`run` time — never baked into the image (see
+    # .dockerignore). Required: SECRET_KEY (rag web refuses to start
+    # without it). Copy .env.example to .env first if you haven't already.
+    env_file:
+      - .env
     volumes:
       # Mount source code for development
       - ./src:/app/src

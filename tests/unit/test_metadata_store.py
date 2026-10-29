@@ -53,6 +53,24 @@ def test_chunk_line_ranges_round_trip(store):
     assert chunk["line_ranges"] == {"3": [12, 18]}  # JSON round-trip: int keys/tuples -> str/list
 
 
+def test_list_chunks_returns_only_that_documents_chunks_ordered_by_index(store):
+    store.add_document("doc1", {"file_name": "doc1.pdf", "file_path": "/p1", "page_count": 1})
+    store.add_document("doc2", {"file_name": "doc2.pdf", "file_path": "/p2", "page_count": 1})
+    # Inserted out of order to confirm the ORDER BY, not insertion order, is what's returned.
+    store.add_chunk("doc1_chunk_1", "doc1", {"chunk_index": 1, "text": "second", "page_numbers": [1]})
+    store.add_chunk("doc1_chunk_0", "doc1", {"chunk_index": 0, "text": "first", "page_numbers": [1]})
+    store.add_chunk("doc2_chunk_0", "doc2", {"chunk_index": 0, "text": "other doc", "page_numbers": [1]})
+
+    chunks = store.list_chunks("doc1")
+
+    assert [c["text"] for c in chunks] == ["first", "second"]
+    assert all(c["doc_id"] == "doc1" for c in chunks)
+
+
+def test_list_chunks_returns_empty_for_unknown_document(store):
+    assert store.list_chunks("does-not-exist") == []
+
+
 def test_add_table_and_get_tables(store):
     """Regression test: table extraction results used to be discarded —
     only a count was stored, never the table content."""

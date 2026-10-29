@@ -248,6 +248,33 @@ class MetadataStore:
 
         return None
 
+    def list_chunks(self, doc_id: str) -> List[Dict[str, Any]]:
+        """All chunks for one document, ordered by chunk_index (their
+        original position in the document) — used by graph construction to
+        group chunks by page."""
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+
+                cursor.execute(
+                    "SELECT * FROM chunks WHERE doc_id = ? ORDER BY chunk_index ASC", (doc_id,)
+                )
+                rows = cursor.fetchall()
+
+                chunks = []
+                for row in rows:
+                    data = dict(row)
+                    data["page_numbers"] = json.loads(data.get("page_numbers", "[]"))
+                    data["line_ranges"] = json.loads(data.get("line_ranges_json") or "{}")
+                    data["metadata"] = json.loads(data.get("metadata_json", "{}"))
+                    chunks.append(data)
+                return chunks
+
+        except Exception as e:
+            self.logger.error(f"Failed to list chunks for {doc_id}: {e}")
+            return []
+
     def list_documents(self, owner_user_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """
         List documents. With no owner_user_id, returns everything (CLI/admin

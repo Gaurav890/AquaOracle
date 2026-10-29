@@ -24,7 +24,7 @@ def version():
 
 
 # Import command modules
-from src.cli.commands import ingest, query, index, web, admin
+from src.cli.commands import ingest, query, index, web, admin, graph
 
 
 # Register command groups
@@ -33,6 +33,7 @@ cli.add_command(query.query)
 cli.add_command(index.index)
 cli.add_command(web.web)
 cli.add_command(admin.admin)
+cli.add_command(graph.graph)
 
 
 if __name__ == '__main__':

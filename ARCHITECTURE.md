@@ -25,6 +25,12 @@ This document describes the architecture of the privacy-focused RAG (Retrieval-A
 └──────────────────────────┬──────────────────────────────────┘
                            │
 ┌──────────────────────────┴──────────────────────────────────┐
+│        EVAL & OBSERVABILITY (every query, always-on)         │
+│  scope · authority · budget · verification · containment →  │
+│  QueryLog row → Eval tab (per-model comparison + feedback)  │
+└──────────────────────────┬──────────────────────────────────┘
+                           │
+┌──────────────────────────┴──────────────────────────────────┐
 │           MULTI-STAGE RETRIEVAL PIPELINE                     │
 │  ┌─────────────────────────────────────────────────────┐   │
 │  │  1. Vector Search (HNSW) → Top 50-100 candidates    │   │
@@ -181,11 +187,11 @@ PDF File → PDFParser → PDFDocument
    - Select top N=10-20 most relevant
    - More accurate than vector similarity alone
 
-3. **Graph Expansion** (TODO)
-   - From top chunks, extract source pages
-   - Traverse semantic graph
-   - Find related pages (k=1-2 hops)
-   - Add chunks from related pages
+3. **Graph Expansion** (`src/graph/graph_store.py`, see §7 "Graph Retrieval" below for the full design)
+   - From the reranked top chunks, extract source pages
+   - Traverse the persisted page graph (`GraphStore.expand()`), k=1-2 hops
+   - Filtered to the caller's `doc_filter` throughout traversal — never just at the end
+   - Add chunks from related pages not already covered by vector search/rerank
 
 4. **Context Assembly** (`src/retrieval/context_assembler.py`)
    - Merge chunks from all stages
@@ -321,6 +327,117 @@ dependency have both been removed.
 **Concurrency note**: because of that single-client constraint, the web server and the `rag`
 CLI (`ingest`/`query`) shouldn't be run against the same `data/vector_store` at the same time.
 
+### 7. Graph Retrieval (`src/graph/`)
+
+Stage 3 of the retrieval pipeline (§4 above) was a documented `pass` from the project's original
+build — `retrieval.yaml`'s `stage3_graph_expansion` block was fully specified but two call sites
+(`src/cli/commands/query.py`, `src/api/services/chat_service.py`) hardcoded
+`graph_expansion_enabled=False` regardless. Now implemented:
+
+- **Graph shape**: one undirected `networkx.Graph`, corpus-wide (not per-chat — chat-scoping is
+  enforced at *traversal* time instead, described below). Nodes are pages, keyed
+  `f"{doc_id}::{page_number}"`, carrying `doc_id`/`page_number`/`embedding` as node attributes.
+  Edges carry `kind` (`"semantic"` or `"sequential"`) and `weight` (cosine similarity for
+  semantic edges, `1.0` for sequential). Persisted via `pickle` to
+  `settings.full_graph_db_path / "page_graph.pkl"` — networkx graphs pickle natively, and this is
+  a locally-generated file, not user-uploaded, so pickle's "don't unpickle untrusted data" caveat
+  doesn't apply.
+- **Page embeddings are computed independently of chunk embeddings**: Qdrant is never queried for
+  stored vectors anywhere in this codebase (only written), so each page gets its own one-off
+  embedding at graph-build time — concatenate the text of every chunk whose `page_numbers`
+  includes that page, embed that blob once via the same `OllamaEmbedder.embed_batch()` used
+  elsewhere. Decoupled entirely from the chunk-level vector store.
+- **Build timing**: incremental, piggybacking on ingestion (`ingestion_service.py::ingest_pdf()`)
+  — a new document's pages get compared against every existing node's stored embedding to add
+  semantic edges above `similarity_threshold`, plus sequential edges to adjacent pages within the
+  same document. `rag graph rebuild` does a full from-scratch rebuild (recovery, or after
+  changing `similarity_threshold` — existing edges don't retroactively update); `rag graph stats`
+  reports node/edge counts.
+- **Query-time expansion**: `RetrievalPipeline.retrieve()`'s Stage 3 extracts `(doc_id, page)`
+  pairs from the reranked top chunks, calls `GraphStore.expand(seed_pages, max_hops,
+  max_neighbors, similarity_threshold, include_sequential, allowed_doc_ids)`. `max_neighbors`/
+  `max_hops` are purely *traversal* bounds, not graph-density limits — all edges meeting
+  `similarity_threshold` are stored at build time; the graph describes the true relationships
+  that exist, and traversal decides how much of it to use for one query. Expansion-found pages'
+  chunks are fetched via a new `MetadataStore.list_chunks(doc_id)` and appended to the working
+  chunk list before `ContextAssembler.assemble()` runs — assemble already dedupes by `chunk_id`,
+  sorts (expansion chunks have no `rerank_score`, so they naturally sort after chunks the
+  reranker actually scored), and trims to the token budget, so no changes were needed there.
+- **The scoping constraint this feature didn't exist to worry about when the roadmap was
+  written**: this predates the multi-user rebuild, when there was one global corpus everyone
+  could see. Today each chat only has access to a scoped subset of documents
+  (`get_allowed_doc_ids()`, `src/chat/scoping.py`), enforced today by a Qdrant filter *inside*
+  `VectorStore.search()` — confirmed to be the **only** enforcement point in the whole retrieval
+  path; nothing downstream (reranker, context assembler, response generator) re-checks `doc_id`
+  membership. `GraphStore.expand()` enforces that same scoping itself, during traversal — an
+  unauthorized page is never visited **as a result or as a hop-through springboard** to reach
+  further pages, not just filtered from the final list. Verified with dedicated tests, including
+  a case where an out-of-scope document sits directly between two in-scope documents in the
+  graph, confirming traversal never routes through it. `allowed_doc_ids=None` (the CLI's
+  `doc_filter`-less path) means unrestricted, matching the CLI's existing "sees the whole corpus"
+  behavior.
+
+### 8. Eval & Observability (`src/eval/`)
+
+Every query produces one `QueryLog` row (`src/eval/models.py`) answering six questions, written
+by `save_query_log()` (`src/eval/service.py`) on every path through
+`send_message()` (`src/api/routes/chats.py`) — the successful-answer path, the no-documents
+short-circuit, a `MissingApiKeyError`, and a generation exception all produce a row, so the audit
+trail has no gaps.
+
+- **Scope** (`scope_json`): the doc_ids a chat was allowed to search, which doc_ids/chunk_ids
+  retrieval actually returned, whether reranking ran. Sourced from `get_allowed_doc_ids()` and a
+  new `retrieved_doc_ids`/`retrieved_chunk_ids` pair `ResponseGenerator.generate()` adds to its
+  metadata.
+- **Authority** (`authority_json`): which provider answered, whether that meant an external API
+  call, whether the result was persisted (always true — there's no answer that isn't stored).
+- **Budget** (`budget_json`): prompt/completion token counts and per-stage latency
+  (`vector_search_ms`/`rerank_ms`/`generation_ms`/`total_ms`), plus an estimated `$` cost from a
+  small static pricing table (`src/eval/pricing.py`) — `None` for unknown models rather than a
+  fabricated number, `$0` always for Ollama. The token/latency numbers come from real
+  instrumentation added to the generation and retrieval layers (see below), not from the pricing
+  table, so they stay accurate even as provider pricing drifts.
+- **Verification** (`verification_json`): `ungrounded_citation_indices` (citations the model wrote
+  that don't correspond to any chunk that was really retrieved — a genuine hallucinated-citation
+  check), `avg_rerank_score_of_cited`, `no_citations_flag` (a substantial answer citing nothing),
+  all computed in `ResponseGenerator._compute_verification()`; plus a user-supplied `up`/`down`
+  rating set later via `POST /api/messages/{id}/feedback`.
+- **Containment** (`containment_json`, nullable): `null` on the success path; otherwise
+  `{"event": ..., "detail": ...}` for `no_documents`/`missing_api_key`/`generation_error`.
+  Observability only in this version — nothing is blocked or rate-limited based on this data yet.
+- **Auditability**: `raw_metadata_json` stores `RAGResponse.metadata` verbatim (with its
+  `UsageInfo` dataclass converted to a plain dict first) as a catch-all, so a query can be fully
+  reconstructed even from a field that isn't yet promoted into one of the structured columns above.
+
+**Instrumentation this required** (none of it existed before): `LLMClient.generate()`/
+`generate_stream()` (`src/generation/base_client.py`) gained an optional `on_usage` callback —
+a plain closure, not stored instance state, so it stays safe even though the default `OllamaClient`
+is a warm singleton shared across concurrent requests (`chat_service.py::_get_ollama_client`).
+Each provider client captures usage from its own SDK's response shape: Ollama's raw
+`prompt_eval_count`/`eval_count` (present on the final chunk when streaming), OpenAI's
+`response.usage` (requires `stream_options={"include_usage": True}` to populate when streaming —
+without it a streamed response never reports tokens at all), Anthropic's `response.usage` /
+`stream.get_final_message().usage`. `RetrievalPipeline.retrieve()` now times its vector-search and
+rerank stages with `time.perf_counter()` — previously zero timing existed anywhere in retrieval.
+
+**API** (`src/api/routes/eval.py`): `GET /api/eval/summary` groups `QueryLog` rows by
+`(provider, model)` — count, avg tokens, avg latency, thumbs-up/down rate, groundedness pass
+rate, containment-event count, total cost — the actual "which model performs better" view.
+`GET /api/eval/logs` is the paginated per-query list. Both default to the caller's own rows
+(`scope=mine`); `scope=all` is gated behind `get_current_admin_user` (`src/api/deps.py`), a new
+`users.is_admin` column with no other role concept yet in the app. `rag admin grant/revoke
+<email>` (`src/cli/commands/admin.py`) is the only way to create the first admin — there's no
+seed/bootstrap mechanism otherwise.
+
+**Frontend** (`src/web/static/eval.html` + `js/eval.js`): a separate page, following the
+`auth.html` precedent (no SPA router exists in this app to extend). A summary table, a paginated
+log table, and a click-through detail modal that labels the six dimensions rather than dumping
+raw JSON. All user-controlled text (questions, chat titles, custom model names) is passed through
+an `esc()` helper before being interpolated into `innerHTML` — an XSS gap found and fixed during
+this build, since an admin viewing `scope=all` is exactly the scenario where unescaped content
+from other users' input becomes dangerous. 👍/👎 controls were added to `chat.js`'s message
+rendering, threaded through the SSE `done` event's new `message_id` field.
+
 ## Technology Stack
 
 ### Core
@@ -335,7 +452,7 @@ CLI (`ingest`/`query`) shouldn't be run against the same `data/vector_store` at 
 ### Storage
 - **Qdrant**: Vector database (embedded mode)
 - **SQLite**: Metadata storage
-- **NetworkX**: Semantic graph (TODO)
+- **NetworkX**: Page-level semantic + sequential graph, `src/graph/graph_store.py`, pickled to `data/graph_db/`
 
 ### Document Processing
 - **PyMuPDF (fitz)**: PDF parsing
@@ -400,6 +517,10 @@ SECRET_KEY=
 LOG_LEVEL=INFO
 LOG_FILE=logs/rag.log
 ```
+
+In Docker, `.env` is excluded from the build context (`.dockerignore`) so `SECRET_KEY` is never
+baked into an image layer — `docker-compose.yml`'s `env_file: .env` injects it into the
+*running* container instead, read from the host at `docker compose up`/`run` time.
 
 ### YAML Configurations
 
@@ -513,8 +634,16 @@ User Response
 
 ## Future Enhancements
 
+### Near-term
+- Active containment: budget caps / rate limiting on top of the Eval tab's existing logging-only containment data
+- Query quality evaluation beyond the automated citation-groundedness check (e.g. retrieval precision/recall against a labeled query set)
+
+The Eval tab's cost-tracking (verified against a real OpenAI/Anthropic call), the Docker path
+(re-verified against the multi-user app — see `docker-compose.yml`'s `env_file: .env` and
+`rag web --host`), and Graph Retrieval (§7 above) are all done; see PROJECT_STATUS.md's Known
+Limitations "Resolved" list for what those turned up.
+
 ### Later
-- Graph-based retrieval
 - Multi-modal support (retrieve tables/figures by semantic similarity, not just prose)
 - Query expansion and rewriting
 - Hybrid search (BM25 + vector)
@@ -529,4 +658,4 @@ User Response
 
 ---
 
-**Last Updated**: 2026-09-07
+**Last Updated**: 2026-09-08

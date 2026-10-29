@@ -11,13 +11,14 @@ from typing import Callable, Optional
 
 from loguru import logger
 
-from src.core.config import settings, load_model_config, load_chunking_config
+from src.core.config import settings, load_model_config, load_chunking_config, load_retrieval_config
 from src.document_processing.pdf_parser import PDFParser
 from src.document_processing.table_extractor import TableExtractor
 from src.document_processing.figure_extractor import FigureExtractor
 from src.document_processing.chunker import Chunker
 from src.document_processing.metadata_extractor import MetadataExtractor
 from src.embedding.ollama_embedder import OllamaEmbedder
+from src.graph.graph_store import get_graph_store
 from src.indexing.metadata_store import MetadataStore
 from src.indexing.vector_store import VectorStore
 
@@ -182,6 +183,23 @@ def ingest_pdf(
         if valid:
             valid_ids, valid_embeddings, valid_payloads = map(list, zip(*valid))
             vector_store.add_embeddings(valid_ids, valid_embeddings, valid_payloads)
+
+        report("Updating page graph...")
+        retrieval_config = load_retrieval_config()
+        page_texts: dict = {}
+        for chunk in chunks:
+            for page in chunk.page_numbers:
+                page_texts.setdefault(page, []).append(chunk.text)
+        page_texts = {page: "\n".join(pieces) for page, pieces in page_texts.items()}
+        graph_store = get_graph_store()
+        graph_store.add_document_pages(
+            doc_id,
+            page_texts,
+            embedder,
+            similarity_threshold=retrieval_config.graph_similarity_threshold,
+            include_sequential=retrieval_config.graph_include_sequential,
+        )
+        graph_store.save()
 
         report("Done")
         return IngestionResult(

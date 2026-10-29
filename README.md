@@ -6,11 +6,12 @@ Privacy-focused Retrieval-Augmented Generation (RAG) platform that answers quest
 
 - **Local-First & Private** - Documents, embeddings, and chat history always stay on your machine, regardless of which LLM answers a question
 - **Source Citations** - Every answer includes document names, page numbers, and line ranges
-- **Multi-Stage Retrieval** - Vector search → Re-ranking → Context assembly
+- **3-Stage Retrieval** - Vector search → Re-ranking → Graph expansion (semantically/sequentially related pages) → Context assembly
 - **Comprehensive PDF Analysis** - Extracts text, tables, figures, and metadata
 - **Multi-User Web App** - Real accounts, multiple persistent chats per user, streamed answers
 - **Per-Chat & Shared Documents** - Upload a PDF into one chat, or explicitly share it to your whole knowledge base
 - **Bring Your Own Key (optional)** - Answer with local Ollama (default) or opt in to OpenAI/Anthropic per chat — only that chat's live prompt ever leaves the machine
+- **Eval Tab** - Every query logs scope, cost/latency, an automated groundedness check, and your own 👍/👎 — see which model actually performs better
 - **Docker Support** - Easy setup for collaborators
 
 ---
@@ -140,7 +141,7 @@ RAG/
 │   ├── indexing/           # Vector and metadata storage
 │   ├── retrieval/          # Multi-stage retrieval pipeline
 │   ├── generation/         # LLM response generation
-│   ├── graph/              # Semantic graph (coming soon)
+│   ├── graph/              # Page-level semantic + sequential graph (retrieval stage 3)
 │   ├── cli/                # Command-line interface
 │   ├── auth/                # Multi-user accounts, sessions, API-key storage
 │   ├── chat/                # Chat/message models, per-chat document scoping
@@ -225,6 +226,11 @@ multi-user chat platform at **http://localhost:7860**:
 - **Settings** — add/remove your own OpenAI/Anthropic API keys (Settings button in the
   sidebar). Keys are encrypted at rest and never echoed back — the UI only shows a masked
   suffix once saved.
+- **Eval** (Eval button in the sidebar) — every query you send is logged: which documents it
+  searched, how many tokens it used, how long each stage took, an automated check for whether
+  its citations actually point at something that was retrieved, and your own 👍/👎 if you rate
+  it. The summary table compares providers/models side by side; click any row in the log for
+  the full breakdown. Rate an answer directly under it in the chat, or from the log.
 
 ```bash
 make web                # Docker
@@ -240,10 +246,23 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 # paste the output into .env as SECRET_KEY=...
 ```
 
+This applies to Docker too — `.env` must exist next to `docker-compose.yml` on your host before
+`make web` (it's read into the container at start time via `env_file:`, never baked into the
+image, so it's safe to keep real secrets in it).
+
 **Privacy model**: documents, embeddings, and chat history are always stored locally, no
 matter which provider a chat uses. Choosing OpenAI or Anthropic for a chat sends only that
 chat's live prompt to the provider's API for that one request — and only because you
 explicitly selected that provider. Local Ollama (the default) never leaves the machine at all.
+
+**Eval tab admin view**: by default the Eval tab only shows your own queries. To see everyone's
+(a per-model comparison across your whole team, for example), grant yourself admin:
+
+```bash
+rag admin grant you@example.com
+```
+
+Regular users never see this toggle — it only appears for admins.
 
 The web server keeps the embedder, re-ranker, and the default Ollama client warm for its whole
 lifetime, so after the first query, subsequent ones skip that reload cost (unlike the CLI,
@@ -319,16 +338,23 @@ stage2_reranking:
   top_n: 10
 
 stage3_graph_expansion:
-  enabled: false  # Coming soon
+  enabled: true
   max_hops: 1
   max_neighbors: 10
+  similarity_threshold: 0.75
+  include_sequential: true  # also link adjacent pages within a document
 
 stage4_context_assembly:
   max_context_tokens: 8192
   sort_by: ["relevance", "document", "page"]
 ```
 
-Also loaded automatically. One exception: graph expansion (stage 3) isn't implemented, so `stage3_graph_expansion.enabled` is ignored (with a logged warning) regardless of what it's set to here. Use `rag query --top-k`/`--top-n` to override retrieval size for a single query without editing the file.
+Also loaded automatically — including stage 3 now: after vector search + rerank, retrieval walks
+the page graph (`rag graph rebuild` builds it, `rag graph stats` shows its size) to pull in
+related pages the query wording alone might miss. Disable it for one query with
+`rag query --no-graph`, or turn it off for good by setting `stage3_graph_expansion.enabled:
+false` here. Use `rag query --top-k`/`--top-n` to override retrieval size for a single query
+without editing the file.
 
 ---
 
@@ -427,7 +453,7 @@ If you encounter memory issues:
 - **Re-ranker**: sentence-transformers (MiniLLM-L6-v2)
 - **PDF Processing**: PyMuPDF, pdfplumber, pytesseract
 - **Metadata Store**: SQLite
-- **Graph**: NetworkX (coming soon)
+- **Graph**: NetworkX (page-level semantic + sequential linking, `rag graph rebuild`/`stats`)
 - **CLI**: Click + Rich (colored terminal output)
 - **Web platform**: FastAPI + hand-written vanilla HTML/CSS/JS (no Node toolchain), multi-user auth (bcrypt + server-side sessions), API keys encrypted at rest (Fernet)
 - **Containerization**: Docker + docker-compose

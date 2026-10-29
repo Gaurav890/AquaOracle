@@ -9,6 +9,8 @@ from loguru import logger
 
 from src.core.config import settings, load_model_config, load_retrieval_config
 from src.embedding.ollama_embedder import OllamaEmbedder
+from src.graph.graph_store import get_graph_store
+from src.indexing.metadata_store import MetadataStore
 from src.indexing.vector_store import VectorStore
 from src.retrieval.vector_retriever import VectorRetriever
 from src.retrieval.reranker import Reranker
@@ -22,19 +24,14 @@ console = Console()
 model_config = load_model_config()
 retrieval_config = load_retrieval_config()
 
-if retrieval_config.graph_expansion_enabled:
-    logger.warning(
-        "retrieval.yaml sets stage3_graph_expansion.enabled=true, but graph "
-        "expansion isn't implemented yet — ignoring."
-    )
-
 
 @click.command()
 @click.argument('question', required=False)
 @click.option('--top-k', default=retrieval_config.vector_top_k, help='Number of candidates from vector search')
 @click.option('--top-n', default=retrieval_config.rerank_top_n, help='Number of final chunks after re-ranking')
 @click.option('--no-rerank', is_flag=True, help='Disable re-ranking')
-def query(question, top_k, top_n, no_rerank):
+@click.option('--no-graph', is_flag=True, help='Disable graph expansion (stage 3), even if retrieval.yaml enables it')
+def query(question, top_k, top_n, no_rerank, no_graph):
     """
     Query the RAG system.
 
@@ -72,10 +69,10 @@ def query(question, top_k, top_n, no_rerank):
                 top_k=top_k,
             )
 
-            # Graph expansion (retrieval.yaml stage3) isn't implemented; only
-            # combine the CLI flag with the config's rerank toggle.
             rerank_enabled = (not no_rerank) and retrieval_config.rerank_enabled
             reranker = Reranker(model_name=model_config.reranker_model, top_n=top_n) if rerank_enabled else None
+
+            graph_expansion_enabled = (not no_graph) and retrieval_config.graph_expansion_enabled
 
             context_assembler = ContextAssembler(
                 max_context_tokens=retrieval_config.max_context_tokens,
@@ -86,7 +83,13 @@ def query(question, top_k, top_n, no_rerank):
                 reranker=reranker,
                 context_assembler=context_assembler,
                 rerank_enabled=rerank_enabled,
-                graph_expansion_enabled=False,
+                graph_expansion_enabled=graph_expansion_enabled,
+                graph_store=get_graph_store() if graph_expansion_enabled else None,
+                metadata_store=MetadataStore(settings.full_metadata_db_path) if graph_expansion_enabled else None,
+                graph_max_hops=retrieval_config.graph_max_hops,
+                graph_max_neighbors=retrieval_config.graph_max_neighbors,
+                graph_similarity_threshold=retrieval_config.graph_similarity_threshold,
+                graph_include_sequential=retrieval_config.graph_include_sequential,
             )
 
             llm_client = OllamaClient(

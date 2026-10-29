@@ -1,14 +1,14 @@
 # RAG Platform - Project Status
 
-**Last Updated**: September 7, 2026
-**Version**: 0.10.0 (Multi-user platform rebuild complete)
-**Implementation**: ~90% Complete (core RAG pipeline); web platform rebuild: all 6 phases done
+**Last Updated**: September 8, 2026
+**Version**: 0.12.0 (Multi-user platform + eval/observability + graph retrieval complete)
+**Implementation**: ~95% Complete (core RAG pipeline, now 3-stage); web platform rebuild: all 6 phases done; Eval tab: all 4 phases done; Graph Retrieval: done
 
 ---
 
-## Current Status: Core Pipeline and Web Platform Both Production-Ready ✅
+## Current Status: Core Pipeline, Web Platform, Eval Tab, and Graph Retrieval All Production-Ready ✅
 
-The RAG platform's document processing/retrieval/generation core is **fully operational**. The web frontend has been rebuilt from a single-user Gradio app into a full multi-user platform (real accounts, per-chat + shared document scoping, opt-in OpenAI/Anthropic alongside local Ollama) — see "Web Platform Rebuild" below for the full phase-by-phase history.
+The RAG platform's document processing/retrieval/generation core is **fully operational**. The web frontend has been rebuilt from a single-user Gradio app into a full multi-user platform (real accounts, per-chat + shared document scoping, opt-in OpenAI/Anthropic alongside local Ollama) — see "Web Platform Rebuild" below for the full phase-by-phase history. Every query now produces a structured audit-log row (scope/authority/budget/verification/containment) surfaced in a dedicated Eval tab with per-model comparison and user thumbs up/down — see "Eval & Observability" below. Retrieval is now a 3-stage pipeline (vector search → rerank → graph expansion), following semantic/sequential links between pages without ever crossing a chat's document-scoping boundary — see "Graph Retrieval" (Phase 4) below.
 
 Core pipeline, tested end-to-end with:
 - 17 PDFs ingested (~56 MB)
@@ -39,6 +39,23 @@ The Gradio app above was single-user, single-conversation, Ollama-only, and — 
 - [x] **Phase 6 — Cutover cleanup**: deleted the old Gradio app (`src/web/app.py`, `theme.py`, and the now-empty `src/web/components/`), removed the `gradio` dependency from `pyproject.toml` and relocked, cleared a stale comment in `src/api/services/streaming.py` that referenced the deleted file, and swept the docs. Verified the server still boots and serves both `auth.html`/`app.html` correctly with `gradio` fully out of the dependency tree.
 
 **Test coverage added this rebuild**: 117 unit tests passing (up from 63 pre-rebuild), covering auth flow, chat CRUD/streaming/ownership isolation, document scoping (`MatchAny` filtering, per-user visibility, the allowed-doc-ids union), and the provider abstraction (factory dispatch, missing-key handling, OpenAI/Anthropic clients with the SDK calls mocked out). Ruff is clean except 7 pre-existing, previously-flagged cosmetic findings (bare `except`, one unused variable) in files this rebuild didn't touch.
+
+---
+
+## Eval & Observability (complete — all 4 phases)
+
+There was no way to tell which provider/model was actually performing better, no way for users to signal a wrong answer, and no structured record of what happened on any given query beyond the raw chat transcript. Every query now produces one audit-log row answering six questions: **scope** (which doc_ids/chunks retrieval touched), **authority** (did anything leave the machine or get persisted), **budget** (tokens, latency, an estimated $ cost), **verification** (an automated citation-groundedness check plus a user thumbs up/down), **containment** (what happened when something deviated — missing key, no documents, generation error), and **auditability** (the whole thing reconstructable after the fact, including a raw-metadata catch-all column so nothing is ever lost even if a field isn't yet surfaced into the structured columns).
+
+- [x] **Phase A — Instrumentation**: all three LLM clients (`OllamaClient`/`OpenAIClient`/`AnthropicClient`) now report real token usage via an `on_usage` callback — previously silently discarded even though every provider's SDK (including Ollama's own package) already returns it. `RetrievalPipeline.retrieve()` now times the vector-search and rerank stages (previously zero timing instrumentation existed anywhere in retrieval). `ResponseGenerator` computes three automated verification signals: `ungrounded_citation_indices` (the model cited `[7]` but only 6 chunks were ever retrieved — a real hallucinated-citation check `_format_sources` was silently swallowing before), `avg_rerank_score_of_cited`, and `no_citations_flag`. `Reranker.rerank()` was already attaching `rerank_score` to each chunk — that just needed one line to reach the citation display.
+- [x] **Phase B — Persistence**: new `QueryLog` table (`src/eval/models.py`) — `scope_json`/`authority_json`/`budget_json`/`verification_json`/`containment_json` plus a `raw_metadata_json` catch-all, one row per assistant message, written on every path including the no-documents short-circuit, a missing-API-key error, and a generation exception. New `users.is_admin` column with a working additive migration (`ALTER TABLE`) against the already-populated production DB. New `POST /api/messages/{id}/feedback` endpoint for the thumbs up/down.
+- [x] **Phase C — Eval API**: `GET /api/eval/summary` (grouped by provider+model: count, avg tokens, avg latency, thumbs-up/down rate, groundedness pass rate, containment-event count, total estimated cost) and `GET /api/eval/logs` (paginated per-query audit trail) — both scoped to the caller by default, with an admin-only `scope=all` for a cross-user aggregate (`get_current_admin_user` in `src/api/deps.py`). New `rag admin grant/revoke <email>` CLI command, since there was no other bootstrap path to create the first admin.
+- [x] **Phase D — Frontend**: new `/eval.html` page — a model-comparison table, a paginated query log, and a click-through detail modal labeling all six dimensions clearly rather than dumping raw JSON. 👍/👎 buttons under every assistant message in chat, wired to the feedback endpoint, with the rating persisted and re-shown on reload. Found and fixed a real XSS gap during this phase: question text and chat titles were being interpolated into `innerHTML` unescaped in the new eval page — added an `esc()` helper and applied it to every field carrying free-text/user-controlled content, which matters a lot more once an admin can view every user's data in one place.
+
+**Design decisions confirmed with the user**: containment is logging/observability-only for v1 (records what happened, doesn't block or rate-limit anything — see Known Limitations); the `$` cost estimate comes from a small static per-model pricing table (`src/eval/pricing.py`) clearly presented as approximate, while raw token/latency numbers stay the durable ground truth; visibility is per-user by default with an explicit admin role for the cross-user aggregate, rather than everyone seeing everyone's queries by default.
+
+**Verified live** (real data, not mocks): sent a real question, rated it 👍, confirmed the citation deep-link still worked, saw it appear correctly in both the summary table and the six-dimension detail modal with real token counts/timing/groundedness. Confirmed the admin/non-admin split with two separate accounts — 403 for `scope=all` as a regular user, 200 with both users' data as an admin (granted via the new CLI command).
+
+**Test coverage added**: 38 new unit tests (155 total, up from 117) — LLM client usage-callback capture (all three providers), retrieval timing, verification-signal computation, `QueryLog` persistence across all four containment paths, feedback endpoint (happy path + ownership isolation + invalid rating), and the eval API's scoping/aggregation math. Ruff stays at the same 7 pre-existing findings, none new.
 
 ---
 
@@ -98,26 +115,54 @@ make web                # Launch the web UI at http://localhost:7860
 - Fast vector search working, confirmed returning results across all 17 documents
 - Metadata filtering operational
 
-### ⏳ Phase 4: Semantic Page Graph (0%)
-**Status**: Not started
+### ✅ Phase 4: Semantic Page Graph (100%)
+**Status**: Done — built the same session as the Eval tab, after `retrieval.yaml`'s
+`stage3_graph_expansion` block sat fully specified but ignored (two call sites hardcoded
+`graph_expansion_enabled=False` regardless of what the YAML said) since the project's original
+build.
 
-**Planned**:
-- [ ] NetworkX graph store
-- [ ] Page-level semantic linking
-- [ ] Graph traversal algorithms
-- [ ] Graph expansion in retrieval
+- [x] NetworkX graph store (`src/graph/graph_store.py`) — one undirected corpus-wide graph, nodes
+  are pages (`doc_id::page_number`), persisted via `pickle` to `data/graph_db/page_graph.pkl`
+- [x] Page-level semantic linking — each page gets its own embedding (concatenated text of every
+  chunk touching that page, embedded once at ingest time — decoupled from chunk-level vectors,
+  since Qdrant is never queried for stored vectors back out anywhere in this codebase), edges
+  added above `similarity_threshold`
+- [x] Sequential edges between adjacent pages within the same document (`include_sequential`)
+- [x] Graph traversal (`GraphStore.expand()`) — BFS up to `max_hops`, capped to `max_neighbors`
+  highest-weight edges per hop
+- [x] Graph expansion wired into retrieval (`RetrievalPipeline`'s Stage 3, previously a `pass`)
+  — `src/api/services/chat_service.py` and `src/cli/commands/query.py` now actually honor
+  `retrieval.yaml`'s `stage3_graph_expansion.enabled` instead of hardcoding it off
+- [x] New `rag graph rebuild`/`rag graph stats` CLI commands; `rag query --no-graph` to disable
+  per-invocation
 
-**Impact**: Low priority - retrieval works well without it
+**The critical constraint this feature didn't exist to worry about when the roadmap was
+written**: documents aren't global anymore since the multi-user rebuild — each chat only has
+access to a scoped subset (`get_allowed_doc_ids()`). `GraphStore.expand()` enforces that same
+scoping *during traversal* (an unauthorized page is never visited as a result **or** as a
+hop-through springboard to reach other pages) — verified with dedicated tests, including a case
+where an out-of-scope document sits directly between two in-scope documents in the graph and
+confirming traversal never routes through it.
 
-### ✅ Phase 5: Multi-Stage Retrieval (95%)
+**Verified live** against the real `soc/` corpus (~19 documents): `rag graph rebuild` built the
+graph from every already-ingested document, `rag graph stats` showed a plausible node/edge count,
+and a real query returned citations from a page that wasn't in the pre-expansion (graph-disabled)
+baseline for the same question.
+
+**Test coverage**: 24 new tests — `GraphStore` node/edge construction and traversal (the scoping
+tests are the most important ones in the whole feature), `MetadataStore.list_chunks()`, the CLI
+commands end-to-end, and `RetrievalPipeline`'s Stage 3 wiring (including the `doc_filter` →
+`allowed_doc_ids` translation that's the actual enforcement point).
+
+### ✅ Phase 5: Multi-Stage Retrieval (100%)
 - [x] Vector search (top-K retrieval)
 - [x] Cross-encoder re-ranking (MiniLLM)
 - [x] Context assembly with citations
 - [x] Retrieval pipeline orchestration
-- [ ] Graph expansion (pending Phase 4)
+- [x] Graph expansion (Phase 4, above)
 
 **Results**:
-- 2-stage retrieval working (vector + rerank)
+- 3-stage retrieval working (vector + rerank + graph expansion)
 - High-quality results
 - Proper citation tracking
 
@@ -216,13 +261,18 @@ and don't do an eager connection test the way `OllamaClient` does.
 ### Advanced Features
 | Feature | Status | Priority |
 |---------|--------|----------|
-| Graph Retrieval | ⏳ Planned | Low |
+| Graph Retrieval | ✅ Working | Page-level semantic + sequential linking, `src/graph/` |
 | REST API | ✅ Working | FastAPI, `src/api/` |
 | Multi-user accounts | ✅ Working | Signup/login/logout, bcrypt + session cookies |
 | Multi-conversation chat | ✅ Working | Persistent chats per user, SSE streaming |
 | Per-chat / shared document scoping | ✅ Working | Upload scoped to a chat by default; explicit share-to-KB toggle |
 | Multi-provider LLM (BYOK) | ✅ Working | Ollama (default, local) + opt-in OpenAI/Anthropic |
 | Web UI | ✅ Working | FastAPI + hand-written vanilla HTML/CSS/JS, Linear/Vercel-style dark theme |
+| Per-query audit log (Eval tab) | ✅ Working | Scope/authority/budget/verification/containment per query, `src/eval/` |
+| Automated groundedness check | ✅ Working | Flags citations that don't correspond to a retrieved chunk |
+| User feedback (👍/👎) | ✅ Working | Per-message, surfaced in the Eval tab's summary and log |
+| Admin cross-user eval view | ✅ Working | `is_admin` flag, `rag admin grant/revoke` |
+| Active budget/containment enforcement | ⏳ Future | Medium — v1 is logging-only by design, see Known Limitations |
 | Query Expansion | ⏳ Future | Low |
 | Hybrid Search | ⏳ Future | Low |
 
@@ -269,12 +319,12 @@ Processing:
 Storage:
   - Vectors: Qdrant (embedded) ✅
   - Metadata: SQLite ✅
-  - Graph: NetworkX ⏳
+  - Graph: NetworkX (page-level, pickled to data/graph_db/) ✅
 
 Retrieval:
   - Vector Search: HNSW ✅
   - Re-ranking: Cross-encoder ✅
-  - Graph Expansion: Not implemented ⏳
+  - Graph Expansion: Scoping-aware traversal, src/graph/graph_store.py ✅
   - Context Assembly: ✅
 ```
 
@@ -296,15 +346,23 @@ LLM Generation → Answer + Citations
 ## Known Limitations
 
 ### Current
-1. **No Graph Retrieval**: Graph-based context expansion not implemented (low priority). `retrieval.yaml` has a `stage3_graph_expansion.enabled` flag, but the app logs a warning and ignores it rather than pretending to run it.
-2. **Single Document Type**: PDFs only (extensible to other formats)
-3. **English Only**: LLM and embedding models are English-focused
-4. **Single-writer index**: Qdrant's embedded mode locks its storage folder — `rag ingest`, `rag query`, and `rag web` can't run against the same `data/vector_store` at the same time.
-5. **Tables/figures aren't in vector search yet**: table and figure content is persisted and queryable by document (`MetadataStore.get_tables`/`get_figures`), but not embedded, so a question can't yet retrieve a table by semantic similarity the way it can retrieve prose chunks.
-6. **Only unit tests exist**: unit tests cover the core logic (chunking, storage, config, embedding, auth, chat, document scoping, provider dispatch), but there's no integration test exercising the full ingest→query pipeline (or a live OpenAI/Anthropic call) against real external services.
+1. **Single Document Type**: PDFs only (extensible to other formats)
+2. **English Only**: LLM and embedding models are English-focused
+3. **Single-writer index**: Qdrant's embedded mode locks its storage folder — `rag ingest`, `rag query`, and `rag web` can't run against the same `data/vector_store` at the same time.
+4. **Tables/figures aren't in vector search yet**: table and figure content is persisted and queryable by document (`MetadataStore.get_tables`/`get_figures`), but not embedded, so a question can't yet retrieve a table by semantic similarity the way it can retrieve prose chunks.
+5. **No live OpenAI/Anthropic integration test**: there's still no automated test exercising a real (non-mocked) OpenAI/Anthropic call — see "Eval cost estimates" below, which was verified manually instead.
+6. **Containment is observability-only**: the Eval tab's containment dimension records deviation events (missing API key, no documents, generation error) but doesn't act on them — no budget caps, no rate limiting, no automatic fallback to a cheaper/local provider. A confirmed, deliberate v1 scope decision, not an oversight.
+7. **Graph rebuild is a full re-embed**: `rag graph rebuild` re-embeds every page in the corpus from scratch (there's no incremental "only re-embed what changed" mode) — fine for this corpus's scale, but would need revisiting for a much larger one. Normal ingestion (`rag ingest`) only embeds the new document's pages, so this only matters for a manual full rebuild (e.g. after changing `similarity_threshold`).
+
+### Resolved since the last update
+- ~~Only unit tests exist~~ — added `tests/integration/test_live_ollama_pipeline.py`, a real (non-mocked) ingest→retrieve→generate pipeline test against a live Ollama instance. Excluded from the default `pytest` run (`pyproject.toml`'s `testpaths = ["tests/unit"]`, since it needs Ollama actually running) — run explicitly with `poetry run pytest tests/integration`. Self-skips with a clear reason if Ollama isn't reachable, so it's still safe inside a broader `pytest tests/` sweep.
+- ~~Eval cost estimates unverified against a real cloud response~~ — verified manually: added a real API key through the Settings UI, sent a real message, confirmed the resulting Eval log entry's token counts and `$` estimate were sane.
+- ~~Docker not re-verified for the multi-user app~~ — re-verified, and this surfaced two real bugs, both fixed:
+  1. **`.env` (including `SECRET_KEY`) was being baked directly into the Docker image** — `.dockerignore` didn't exclude it, so `COPY . .` copied it into an image layer. Fixed: `.env` added to `.dockerignore`; `docker-compose.yml` now injects it into the *running* container via `env_file: .env` instead, sourced from the host at `docker compose up`/`run` time, never baked into the image.
+  2. **`rag web` was unreachable from outside its own container** even with `-p 7860:7860` published — it hardcoded `host="127.0.0.1"` (loopback), and a process bound to loopback inside a container's network namespace can't be reached through a published port at all, by design. Fixed: `rag web` gained a `--host` option (default stays `127.0.0.1` for native/local use, matching the precedent of not exposing an auth-bearing app by default); `Makefile`'s `web` target now passes `--host 0.0.0.0` for the Docker path specifically. Verified end-to-end after the fix: signup, chat creation, a real Ollama-backed message with citations, and a populated Eval log entry, all through the running container.
+- ~~No Graph Retrieval~~ — built (Phase 4, above): page-level semantic + sequential linking, scoping-aware traversal, wired into `RetrievalPipeline`'s previously-unimplemented Stage 3.
 
 ### Not Blockers
-- Graph retrieval: Current 2-stage pipeline works well
 - REST API: CLI and web UI cover current usage
 - Multi-format: PDFs cover current use case
 
@@ -354,21 +412,20 @@ make test-connection   # Test Ollama connection
 
 ## Next Steps
 
-The web platform rebuild's 6 phases are now all complete — see "Web Platform Rebuild" above.
+The web platform rebuild's 6 phases, the Eval tab's 4 phases, and Graph Retrieval are now all
+complete — see the sections above.
+
+### Immediate
+- [ ] Decide on and, if wanted, build active containment (budget caps / rate limiting on top of the existing logging) — deliberately out of scope for now, see Known Limitations.
+- [ ] Query quality evaluation beyond the automated citation-groundedness check (e.g. retrieval precision/recall against a labeled query set)
 
 ### Testing
-- [x] Unit tests for components (117 tests: chunker, vector store, metadata store, config loaders, embedder, response generator, citations, auth, chats, document scoping, provider factory/clients, settings routes)
-- [ ] Integration tests for the full pipeline against a real Ollama instance
-- [ ] A real (non-mocked) OpenAI/Anthropic call exercised in CI or a manual smoke test
-- [ ] Query quality evaluation
+- [x] Unit tests for components (181 tests: chunker, vector store, metadata store, config loaders, embedder, response generator, citations, auth, chats, document scoping, provider factory/clients, settings routes, eval/audit logging, feedback, graph store/CLI/retrieval-pipeline integration)
+- [x] Integration test for the full pipeline against a real Ollama instance (`tests/integration/`, run explicitly — see Known Limitations)
+- [x] A real (non-mocked) OpenAI/Anthropic call exercised as a manual smoke test (verified the Eval tab's cost tracking against it)
 
 ### Long Term (Future)
-1. **Graph Retrieval**
-   - Build page-level graph
-   - Semantic linking
-   - Graph expansion
-
-2. **Advanced Features**
+1. **Advanced Features**
    - Query expansion
    - Multi-modal understanding (retrieve tables/figures by semantic similarity, not just prose)
    - Hybrid search (BM25 + vector)
@@ -397,21 +454,22 @@ The web platform rebuild's 6 phases are now all complete — see "Web Platform R
 
 ## Conclusion
 
-**Status**: Core RAG pipeline production-ready ✅ · Multi-user web platform rebuild complete (6/6 phases) ✅
+**Status**: Core RAG pipeline production-ready ✅ · Multi-user web platform rebuild complete (6/6 phases) ✅ · Eval/observability tab complete (4/4 phases) ✅ · Graph Retrieval complete ✅
 
 **What's Working**:
 - Complete document processing pipeline
-- Multi-stage retrieval (vector + rerank)
+- 3-stage retrieval (vector search + rerank + scoping-aware graph expansion)
 - LLM generation with citations (Ollama, OpenAI, or Anthropic — user's choice, per chat)
 - Full CLI interface
 - Multi-user web platform: accounts, persistent multi-conversation chat, per-chat/shared document scoping, BYOK provider settings — all storage local regardless of provider
-- Docker containerization (CLI/ingestion path; the multi-user web app's Docker story hasn't been re-verified since the rebuild)
+- Per-query audit trail and model comparison (Eval tab): scope/authority/budget/verification/containment on every query, automated groundedness checks, user thumbs up/down, admin cross-user view
+- Docker containerization, re-verified against the multi-user web app (two real bugs found and fixed — see Known Limitations' "Resolved" list)
 - Comprehensive documentation
 
 **What's Optional**:
-- Graph-based retrieval (current pipeline sufficient)
+- Active containment/budget enforcement (v1 is deliberately logging-only)
 
-**Bottom Line**: The core system is fully functional. The web platform now supports real multi-user accounts and BYOK cloud providers on top of the local-first RAG pipeline, with a consistent visual design across every view and the legacy Gradio app fully removed.
+**Bottom Line**: The core system is fully functional. The web platform supports real multi-user accounts and BYOK cloud providers on top of the local-first RAG pipeline, now with a per-query audit trail that answers "which model performs better" and "how do we know this answer was right," and retrieval that follows semantic/sequential relationships between pages without ever crossing a chat's document-scoping boundary — consistent visual design across every view, legacy Gradio app fully removed.
 
 ---
 

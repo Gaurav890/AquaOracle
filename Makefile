@@ -35,7 +35,7 @@ list: ## List all indexed documents
 	docker-compose run --rm rag-platform rag index list
 
 web: ## Launch the web UI (chat + document management) at http://localhost:7860
-	docker-compose run --rm --service-ports rag-platform rag web
+	docker-compose run --rm --service-ports rag-platform rag web --host 0.0.0.0
 
 logs: ## Show container logs
 	docker-compose logs -f rag-platform

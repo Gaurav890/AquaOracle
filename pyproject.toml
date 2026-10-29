@@ -98,7 +98,11 @@ warn_unused_configs = true
 disallow_untyped_defs = false
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+# Only tests/unit by default — those are fully isolated (mocked ollama/
+# openai/anthropic, scratch tmp_path DBs), fast, and need nothing running.
+# tests/integration/ needs a real live Ollama instance and is run
+# explicitly: poetry run pytest tests/integration
+testpaths = ["tests/unit"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]

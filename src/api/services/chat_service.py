@@ -25,6 +25,8 @@ from src.generation.base_client import LLMClient
 from src.generation.ollama_client import OllamaClient
 from src.generation.provider_factory import create_llm_client
 from src.generation.response_generator import ResponseGenerator
+from src.graph.graph_store import get_graph_store
+from src.indexing.metadata_store import MetadataStore
 from src.indexing.vector_store import VectorStore
 from src.retrieval.context_assembler import ContextAssembler
 from src.retrieval.reranker import Reranker
@@ -35,12 +37,6 @@ log = logger.bind(name="ChatService")
 
 model_config = load_model_config()
 retrieval_config = load_retrieval_config()
-
-if retrieval_config.graph_expansion_enabled:
-    log.warning(
-        "retrieval.yaml sets stage3_graph_expansion.enabled=true, but graph "
-        "expansion isn't implemented yet — ignoring."
-    )
 
 # Serializes all access to the embedded Qdrant store within this process.
 vector_store_lock = threading.Lock()
@@ -138,7 +134,14 @@ def build_response_generator(
         reranker=_get_reranker(),
         context_assembler=context_assembler,
         rerank_enabled=retrieval_config.rerank_enabled,
-        graph_expansion_enabled=False,
+        graph_expansion_enabled=retrieval_config.graph_expansion_enabled,
+        graph_store=get_graph_store() if retrieval_config.graph_expansion_enabled else None,
+        metadata_store=MetadataStore(settings.full_metadata_db_path)
+        if retrieval_config.graph_expansion_enabled else None,
+        graph_max_hops=retrieval_config.graph_max_hops,
+        graph_max_neighbors=retrieval_config.graph_max_neighbors,
+        graph_similarity_threshold=retrieval_config.graph_similarity_threshold,
+        graph_include_sequential=retrieval_config.graph_include_sequential,
     )
     response_gen = ResponseGenerator(retrieval_pipeline=retrieval_pipeline, llm_client=llm_client)
     return response_gen, vector_store

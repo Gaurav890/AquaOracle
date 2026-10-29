@@ -31,6 +31,15 @@ logs/
 .git/
 .gitignore
 
+# Secrets — SECRET_KEY (encrypts stored provider API keys) and any other
+# .env contents must never be baked into an image layer. Supplied to the
+# running container at `docker compose up`/`run` time instead, via
+# docker-compose.yml's env_file: .env (reads the host's .env, not this
+# build context) — see that file.
+.env
+.env.*
+!.env.example
+
 # Documentation (README.md is required by pyproject.toml's packaging step)
 *.md
 !README.md
