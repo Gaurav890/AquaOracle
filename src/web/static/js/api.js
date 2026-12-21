@@ -75,7 +75,10 @@ const API = {
     })
       .then(async (res) => {
         if (!res.ok || !res.body) {
-          throw new Error(`Request failed: ${res.status}`);
+          const body = await res.json().catch(() => ({}));
+          const error = new Error(body.detail || `Request failed: ${res.status}`);
+          error.status = res.status;
+          throw error;
         }
         const reader = res.body.getReader();
         const decoder = new TextDecoder();

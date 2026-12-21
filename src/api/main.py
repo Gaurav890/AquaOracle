@@ -20,7 +20,12 @@ STATIC_DIR = Path(__file__).resolve().parents[1] / "web" / "static"
 async def _lifespan(app: FastAPI):
     init_db()
     log.info("Database initialized")
-    yield
+    from src.api.services.indexing_jobs import IndexingQueue
+    app.state.indexing = IndexingQueue()
+    try:
+        yield
+    finally:
+        app.state.indexing.close()
 
 
 def create_app() -> FastAPI:

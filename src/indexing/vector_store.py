@@ -1,5 +1,6 @@
 """Qdrant vector store for embeddings."""
 
+import threading
 import uuid
 from pathlib import Path
 from typing import List, Dict, Any, Optional
@@ -11,6 +12,11 @@ from qdrant_client.models import (
     PointStruct,
 )
 from loguru import logger
+
+
+# The embedded vector store has an exclusive file handle; the page graph is
+# also shared in memory. Guard index reads and writes within this process.
+index_lock = threading.Lock()
 
 
 @dataclass
@@ -235,7 +241,10 @@ class VectorStore:
         short-lived VectorStore (e.g. to clear the collection) must close it
         before another VectorStore can open the same path.
         """
-        self.client.close()
+        if self.client is not None:
+            self.client.close()
+            # The SDK finalizer closes SQLite again. Drop our reference on its owning thread.
+            self.client = None
 
     def clear(self) -> bool:
         """Clear all vectors from collection."""

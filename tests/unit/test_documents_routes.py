@@ -91,3 +91,93 @@ def test_document_missing_from_disk_returns_404(client):
     r = client.get("/api/documents/gone/file")
 
     assert r.status_code == 404
+
+
+def _wait_for_job(client, path, status):
+    import time
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        jobs = client.get(path).json()
+        if jobs and jobs[0]["status"] == status:
+            return jobs[0]
+        time.sleep(0.03)
+    pytest.fail(f"Expected {status}, got {jobs}")
+
+
+def test_indexing_queue_progress_retry_and_source_visibility(client, tmp_path, monkeypatch):
+    from threading import Event
+    from src.api.services import indexing_jobs
+    from src.document_processing.ingestion_service import IngestionResult
+
+    monkeypatch.setattr(settings, "data_path", tmp_path)
+    chat, other = [client.post("/api/chats", json={}).json()["id"] for _ in range(2)]
+    path = f"/api/chats/{chat}/indexing-jobs"
+    store = _metadata_store()
+    store.add_document("legacy", {"file_name": "library.pdf", "file_path": "/library.pdf"})
+    store.add_document("hidden", {"file_name": "private.pdf", "file_path": "/private.pdf", "owner_user_id": "other"})
+    waiting, release = Event(), Event()
+    attempts = []
+
+    def ingest(path, on_progress, owner_user_id, is_shared):
+        assert path.read_bytes() == b"test pdf"
+        assert not is_shared
+        attempts.append(path)
+        on_progress("Generating embeddings")
+        if len(attempts) == 1:
+            waiting.set()
+            assert release.wait(4)
+            return IngestionResult("", "map.pdf", False, error="Model unavailable")
+        store.add_document("map", {"file_name": "map.pdf", "file_path": str(path), "owner_user_id": owner_user_id})
+        return IngestionResult("map", "map.pdf", True, chunks=1)
+
+    monkeypatch.setattr(indexing_jobs, "ingest_pdf", ingest)
+    response = client.post(path + "?share=true", files={"file": ("map.pdf", b"test pdf", "application/pdf")})
+    try:
+        assert response.status_code == 202
+        assert waiting.wait(2)
+        running = client.get(path).json()[0]
+        assert running["stage"] == "Generating embeddings"
+        assert running["status"] == "running"
+        scope = client.get("/api/document-scope", params={"chat_id": chat}).json()
+        assert [d["doc_id"] for d in scope["documents"]] == ["legacy"]
+    finally:
+        release.set()
+    job = _wait_for_job(client, path, "failed")
+    assert job["stage"] == "Model unavailable"
+    assert client.post(path + "/" + job["id"] + "/retry").status_code == 202
+    _wait_for_job(client, path, "ready")
+    assert attempts[0] == attempts[1]
+    scope = client.get("/api/document-scope", params={"chat_id": chat}).json()
+    assert scope["mode"] == "attached"
+    assert [d["doc_id"] for d in scope["documents"]] == ["map"]
+    scope = client.get("/api/document-scope", params={"chat_id": other}).json()
+    assert scope["mode"] == "library"
+    assert {d["doc_id"] for d in scope["documents"]} == {"map", "legacy"}
+    assert client.post(path + "/" + job["id"] + "/retry").status_code == 409
+    client.post("/api/auth/logout")
+    client.post("/api/auth/signup", json={"email": "reader@example.com", "password": "another-password"})
+    assert client.get(path).status_code == 404
+    assert client.get("/api/document-scope", params={"chat_id": chat}).status_code == 404
+    assert [d["doc_id"] for d in client.get("/api/document-scope").json()["documents"]] == ["legacy"]
+
+
+def test_worker_recovers_interrupted_upload_after_restart(client, tmp_path, monkeypatch):
+    from src.api.services import indexing_jobs
+    from src.chat.models import IndexingJob
+    from src.core.db import new_session
+    from src.document_processing.ingestion_service import IngestionResult
+
+    chat = client.post("/api/chats", json={}).json()["id"]
+    with new_session() as db:
+        db.add(IndexingJob(id="interrupted", chat_id=chat, file_name="maps.pdf",
+                           path=str(tmp_path / "maps.pdf"), status="running", stage="Parsing PDF"))
+        db.commit()
+    monkeypatch.setattr(indexing_jobs, "ingest_pdf",
+                        lambda *args, **kwargs: IngestionResult("", "maps.pdf", False, error="Cannot read PDF"))
+    queue = indexing_jobs.IndexingQueue()
+    try:
+        job = _wait_for_job(client, f"/api/chats/{chat}/indexing-jobs", "failed")
+        assert job["id"] == "interrupted"
+        assert job["stage"] == "Cannot read PDF"
+    finally:
+        queue.close()

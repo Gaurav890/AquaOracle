@@ -116,6 +116,8 @@ def test_close_releases_the_embedded_lock_for_another_instance(tmp_path):
     path = tmp_path / "vector_store"
     first = VectorStore(path=path, embedding_dim=4)
     first.close()
+    assert first.client is None
+    first.close()
 
     second = VectorStore(path=path, embedding_dim=4)  # must not raise
     second.close()

@@ -158,7 +158,7 @@ const Chat = (function () {
     setComposerEnabled(!pendingChats.has(chatId));
   }
 
-  function send() {
+  function send(sourceIds) {
     const text = composerInput.value.trim();
     const chatId = currentChatId;
     if (!text || !chatId || composerInput.disabled || pendingChats.has(chatId)) return;
@@ -185,7 +185,7 @@ const Chat = (function () {
 
     API.streamPost(
       `/api/chats/${chatId}/messages`,
-      { message: text },
+      { message: text, source_ids: sourceIds },
       (eventName, data) => {
         if (eventName === "token") {
           accumulated += data.text;
@@ -209,7 +209,18 @@ const Chat = (function () {
           finish();
         }
       },
-      (err) => {
+      async (err) => {
+        if (err.status === 409) {
+          pendingChats.delete(chatId);
+          if (currentChatId !== chatId) return;
+          await Promise.all([load(chatId), Documents.load(chatId)]);
+          if (currentChatId === chatId) {
+            composerInput.value = text;
+            composerInput.focus();
+            alert(err.message);
+          }
+          return;
+        }
         assistantBubble.parentElement.classList.add("message-error");
         assistantBubble.textContent = `Error: ${err.message}`;
         finish();

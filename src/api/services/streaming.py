@@ -1,4 +1,4 @@
-"""Bridges ResponseGenerator.generate(on_token=...) — synchronous, blocking —
+"""Bridges ResponseGenerator.answer(on_token=...) — synchronous, blocking —
 to an async Server-Sent Events stream for FastAPI's StreamingResponse.
 
 Uses a background thread + queue.Queue to move tokens from the sync
@@ -14,6 +14,7 @@ from typing import AsyncIterator, Callable, Optional
 
 from loguru import logger
 
+from src.retrieval.retrieval_pipeline import RetrievalResult
 from src.generation.response_generator import RAGResponse, ResponseGenerator
 
 log = logger.bind(name="Streaming")
@@ -26,9 +27,7 @@ def sse_event(event: str, data: dict) -> str:
 async def stream_chat_response(
     response_gen: ResponseGenerator,
     question: str,
-    top_k: int,
-    top_n: int,
-    doc_filter: Optional[dict] = None,
+    retrieval_result: RetrievalResult,
     on_done: Optional[Callable[[RAGResponse], Optional[str]]] = None,
     on_error: Optional[Callable[[str], None]] = None,
 ) -> AsyncIterator[str]:
@@ -49,13 +48,7 @@ async def stream_chat_response(
 
     def run() -> None:
         try:
-            response = response_gen.generate(
-                question=question,
-                top_k=top_k,
-                top_n=top_n,
-                doc_filter=doc_filter,
-                on_token=on_token,
-            )
+            response = response_gen.answer(question, retrieval_result, on_token)
             token_queue.put(("done", response))
         except Exception as e:  # surfaced to the client as an 'error' SSE event
             log.exception("Chat generation failed")

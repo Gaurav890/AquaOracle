@@ -77,10 +77,14 @@ def init_db() -> None:
             conn.commit()
 
 
+def new_session():
+    _get_engine()
+    return _SessionLocal()
+
+
 def get_db():
     """FastAPI dependency: yields a session, closes it after the request."""
-    _get_engine()  # ensures _SessionLocal is initialized
-    db = _SessionLocal()
+    db = new_session()
     try:
         yield db
     finally:

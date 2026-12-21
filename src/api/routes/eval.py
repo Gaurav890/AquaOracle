@@ -30,6 +30,7 @@ class QueryLogOut(BaseModel):
     scope: Dict[str, Any]
     authority: Dict[str, Any]
     budget: Dict[str, Any]
+    groundedness_passed: Optional[bool] = None
     verification: Dict[str, Any]
     containment: Optional[Dict[str, Any]] = None
     user_feedback: Optional[str] = None
@@ -46,6 +47,7 @@ class ModelSummary(BaseModel):
     thumbs_up: int
     thumbs_down: int
     no_feedback: int
+    groundedness_evaluated: int
     groundedness_pass_rate: Optional[float] = None
     containment_events: int
     total_estimated_cost_usd: Optional[float] = None
@@ -61,6 +63,18 @@ def _resolve_scope(scope: str, user: User) -> Optional[str]:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required for scope=all")
         return None
     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="scope must be 'mine' or 'all'")
+
+
+def _groundedness(log: QueryLog) -> Optional[bool]:
+    """Interpret existing verification records without rewriting historical logs."""
+    if log.containment_json:
+        return None
+    verification = json.loads(log.verification_json)
+    if verification.get("ungrounded_citation_indices") or verification.get("no_citations_flag"):
+        return False
+    if verification.get("cited_indices") and verification.get("ungrounded_citation_indices") == []:
+        return True
+    return None
 
 
 def _average(values: List[Optional[float]]) -> Optional[float]:
@@ -99,6 +113,7 @@ def list_query_logs(
             scope=json.loads(log.scope_json),
             authority=json.loads(log.authority_json),
             budget=json.loads(log.budget_json),
+            groundedness_passed=_groundedness(log),
             verification=json.loads(log.verification_json),
             containment=json.loads(log.containment_json) if log.containment_json else None,
             user_feedback=log.user_feedback,
@@ -123,7 +138,7 @@ def eval_summary(scope: str = "mine", db: Session = Depends(get_db), user: User 
     summaries = []
     for (provider, model), group in groups.items():
         budgets = [json.loads(log.budget_json) for log in group]
-        verifications = [json.loads(log.verification_json) for log in group]
+        checked = [score for log in group if (score := _groundedness(log)) is not None]
         costs = [b["estimated_cost_usd"] for b in budgets if b.get("estimated_cost_usd") is not None]
 
         summaries.append(ModelSummary(
@@ -136,9 +151,8 @@ def eval_summary(scope: str = "mine", db: Session = Depends(get_db), user: User 
             thumbs_up=sum(1 for log in group if log.user_feedback == "up"),
             thumbs_down=sum(1 for log in group if log.user_feedback == "down"),
             no_feedback=sum(1 for log in group if log.user_feedback is None),
-            groundedness_pass_rate=_average(
-                [0.0 if v.get("ungrounded_citation_indices") else 1.0 for v in verifications]
-            ),
+            groundedness_evaluated=len(checked),
+            groundedness_pass_rate=sum(checked) / len(checked) if checked else None,
             containment_events=sum(1 for log in group if log.containment_json is not None),
             total_estimated_cost_usd=round(sum(costs), 6) if costs else None,
         ))

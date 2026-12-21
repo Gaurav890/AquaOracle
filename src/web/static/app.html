@@ -52,6 +52,10 @@
       </div>
 
       <div class="composer">
+        <details class="search-scope" id="search-scope">
+          <summary id="scope-summary">Loading search sources…</summary>
+          <ul id="scope-list" aria-label="PDFs included in this search"></ul>
+        </details>
         <div class="composer-inner">
           <textarea
             class="composer-input"
@@ -70,7 +74,10 @@
         <span>Documents in this chat</span>
         <button class="btn" id="doc-drawer-close" aria-label="Close documents">&times;</button>
       </div>
-      <div class="doc-drawer-list" id="doc-drawer-list"></div>
+      <div class="doc-drawer-list">
+        <div id="indexing-jobs" aria-live="polite"></div>
+        <div id="doc-drawer-list"></div>
+      </div>
       <div class="doc-drawer-upload">
         <label class="upload-zone" id="upload-zone">
           <input type="file" id="upload-input" accept="application/pdf" class="visually-hidden" />

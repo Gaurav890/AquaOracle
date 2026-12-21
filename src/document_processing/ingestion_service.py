@@ -20,7 +20,7 @@ from src.document_processing.metadata_extractor import MetadataExtractor
 from src.embedding.ollama_embedder import OllamaEmbedder
 from src.graph.graph_store import get_graph_store
 from src.indexing.metadata_store import MetadataStore
-from src.indexing.vector_store import VectorStore
+from src.indexing.vector_store import VectorStore, index_lock
 
 
 @dataclass
@@ -69,7 +69,6 @@ def ingest_pdf(
         try/except around every ingestion.
     """
     log = logger.bind(name="IngestionService")
-    vector_store = None
 
     def report(message: str) -> None:
         if on_progress:
@@ -94,10 +93,6 @@ def ingest_pdf(
             batch_size=model_config.embed_batch_size,
         )
         metadata_store = MetadataStore(settings.full_metadata_db_path)
-        vector_store = VectorStore(
-            path=settings.full_vector_store_path,
-            embedding_dim=model_config.embed_dimensions,
-        )
 
         report("Parsing PDF...")
         pdf_doc = pdf_parser.parse(pdf_path)
@@ -121,17 +116,20 @@ def ingest_pdf(
         report(f"Generating embeddings for {len(chunks)} chunks...")
         chunk_texts = [chunk.text for chunk in chunks]
         embeddings = embedder.embed_documents(chunk_texts, show_progress=False)
-        failed_count = sum(1 for e in embeddings if e is None)
+        failed_count = len(chunks) - sum(1 for embedding in embeddings if embedding is not None)
+        if owner_user_id and (not chunks or failed_count):
+            raise ValueError("Could not index every passage. Check the PDF text and embedding model.")
 
         report("Storing in databases...")
         doc_metadata["chunk_count"] = len(chunks)
         doc_metadata["table_count"] = len(tables)
         doc_metadata["figure_count"] = len(figures)
-        metadata_store.add_document(doc_id, doc_metadata)
+        if not metadata_store.add_document(doc_id, doc_metadata):
+            raise RuntimeError("Could not store document metadata")
 
         for chunk in chunks:
             chunk_id = f"{doc_id}_chunk_{chunk.chunk_index}"
-            metadata_store.add_chunk(chunk_id, doc_id, {
+            stored = metadata_store.add_chunk(chunk_id, doc_id, {
                 "chunk_index": chunk.chunk_index,
                 "text": chunk.text,
                 "token_count": chunk.token_count,
@@ -142,6 +140,9 @@ def ingest_pdf(
                 "char_end": chunk.char_end,
                 "metadata": chunk.metadata,
             })
+
+            if not stored:
+                raise RuntimeError("Could not store a document passage")
 
         # Re-ingesting the same doc shouldn't accumulate duplicate rows.
         metadata_store.clear_tables_and_figures(doc_id)
@@ -182,7 +183,13 @@ def ingest_pdf(
         ]
         if valid:
             valid_ids, valid_embeddings, valid_payloads = map(list, zip(*valid))
-            vector_store.add_embeddings(valid_ids, valid_embeddings, valid_payloads)
+            with index_lock:
+                vector_store = VectorStore(path=settings.full_vector_store_path, embedding_dim=model_config.embed_dimensions)
+                try:
+                    if not vector_store.add_embeddings(valid_ids, valid_embeddings, valid_payloads):
+                        raise RuntimeError("Could not store document embeddings")
+                finally:
+                    vector_store.close()
 
         report("Updating page graph...")
         retrieval_config = load_retrieval_config()
@@ -191,15 +198,16 @@ def ingest_pdf(
             for page in chunk.page_numbers:
                 page_texts.setdefault(page, []).append(chunk.text)
         page_texts = {page: "\n".join(pieces) for page, pieces in page_texts.items()}
-        graph_store = get_graph_store()
-        graph_store.add_document_pages(
-            doc_id,
-            page_texts,
-            embedder,
-            similarity_threshold=retrieval_config.graph_similarity_threshold,
-            include_sequential=retrieval_config.graph_include_sequential,
-        )
-        graph_store.save()
+        with index_lock:
+            graph_store = get_graph_store()
+            graph_store.add_document_pages(
+                doc_id,
+                page_texts,
+                embedder,
+                similarity_threshold=retrieval_config.graph_similarity_threshold,
+                include_sequential=retrieval_config.graph_include_sequential,
+            )
+            graph_store.save()
 
         report("Done")
         return IngestionResult(
@@ -216,10 +224,3 @@ def ingest_pdf(
     except Exception as e:
         log.exception(f"Ingestion failed for {pdf_path.name}")
         return IngestionResult(doc_id="", file_name=pdf_path.name, success=False, error=str(e))
-
-    finally:
-        # Qdrant's embedded mode holds an exclusive lock on the storage
-        # path for as long as the client is open — release it promptly so
-        # a concurrent query (or another ingestion) isn't blocked by it.
-        if vector_store is not None:
-            vector_store.close()

@@ -56,6 +56,11 @@
   async function sendQuestion() {
     const draft = composerInput.value;
     if (composerInput.disabled || !draft.trim()) return;
+    const preview = Documents.getSourceIds();
+    if (!preview) {
+      alert("Wait for the search sources to load before sending.");
+      return;
+    }
     if (!Sidebar.getActiveChatId()) {
       composerInput.disabled = sendBtn.disabled = true;
       try {
@@ -69,7 +74,7 @@
         return;
       }
     }
-    Chat.send();
+    Chat.send(preview);
   }
 
   sendBtn.addEventListener("click", sendQuestion);
