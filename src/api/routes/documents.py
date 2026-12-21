@@ -3,11 +3,12 @@ the shared-knowledge-base toggle.
 """
 
 import re
+import shutil
 import uuid
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -15,7 +16,8 @@ from sqlalchemy.orm import Session
 from src.api.deps import get_current_user, get_db
 from src.api.routes.chats import _get_owned_chat
 from src.auth.models import User
-from src.chat.models import ChatDocument
+from src.chat.models import ChatDocument, IndexingJob
+from src.chat.scoping import resolve_scope
 from src.core.config import settings
 from src.document_processing.ingestion_service import ingest_pdf
 from src.indexing.metadata_store import MetadataStore
@@ -59,8 +61,26 @@ def _resolve_file_path(file_path: str) -> Path:
     return p if p.is_absolute() else settings.project_root / p
 
 
+def _save_upload(file: UploadFile, user_id: str) -> Path:
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only PDF files are supported")
+
+    upload_dir = settings.full_data_path / "uploads" / user_id
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = _SAFE_FILENAME_RE.sub("_", file.filename)
+    dest_path = upload_dir / f"{uuid.uuid4().hex}_{safe_name}"
+
+    try:
+        with dest_path.open("xb") as dest:
+            shutil.copyfileobj(file.file, dest, length=1024 * 1024)
+    except Exception:
+        dest_path.unlink(missing_ok=True)
+        raise
+    return dest_path
+
+
 @router.post("/chats/{chat_id}/documents", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
-async def upload_chat_document(
+def upload_chat_document(
     chat_id: str,
     file: UploadFile = File(...),
     share: bool = False,
@@ -69,17 +89,7 @@ async def upload_chat_document(
 ):
     chat = _get_owned_chat(db, chat_id, user)
 
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only PDF files are supported")
-
-    upload_dir = settings.full_data_path / "uploads" / user.id
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = _SAFE_FILENAME_RE.sub("_", file.filename)
-    dest_path = upload_dir / f"{uuid.uuid4().hex}_{safe_name}"
-
-    content = await file.read()
-    dest_path.write_bytes(content)
-
+    dest_path = _save_upload(file, user.id)
     result = ingest_pdf(dest_path, owner_user_id=user.id, is_shared=share)
     if not result.success:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=result.error)
@@ -90,6 +100,60 @@ async def upload_chat_document(
     metadata_store = MetadataStore(settings.full_metadata_db_path)
     doc = metadata_store.get_document(result.doc_id)
     return _doc_to_out(doc or {"doc_id": result.doc_id, "file_name": result.file_name})
+
+
+class JobOut(BaseModel):
+    id: str
+    file_name: str
+    status: str
+    stage: str
+    doc_id: Optional[str] = None
+
+
+@router.post("/chats/{chat_id}/indexing-jobs", response_model=JobOut, status_code=202)
+def queue_upload(chat_id: str, request: Request, file: UploadFile = File(...), share: bool = False,
+                 db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    _get_owned_chat(db, chat_id, user)
+    path = _save_upload(file, user.id)
+    job = IndexingJob(id=uuid.uuid4().hex, chat_id=chat_id, file_name=Path(file.filename).name,
+                      path=str(path), share=share)
+    db.add(job)
+    try:
+        db.commit()
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    request.app.state.indexing.submit(job.id)
+    return job
+
+
+@router.get("/chats/{chat_id}/indexing-jobs", response_model=List[JobOut])
+def list_jobs(chat_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    _get_owned_chat(db, chat_id, user)
+    return db.query(IndexingJob).filter_by(chat_id=chat_id).order_by(IndexingJob.created_at.desc()).all()
+
+
+@router.post("/chats/{chat_id}/indexing-jobs/{job_id}/retry", status_code=202)
+def retry_upload(chat_id: str, job_id: str, request: Request,
+                 db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    _get_owned_chat(db, chat_id, user)
+    jobs = db.query(IndexingJob).filter_by(chat_id=chat_id, id=job_id)
+    if not jobs.first():
+        raise HTTPException(status_code=404, detail="Job not found")
+    if not jobs.filter_by(status="failed").update({"status": "queued", "stage": "Queued"}):
+        raise HTTPException(status_code=409, detail="Only a failed upload can be retried")
+    db.commit()
+    request.app.state.indexing.submit(job_id)
+    return {"id": job_id}
+
+
+@router.get("/document-scope")
+def document_scope(chat_id: Optional[str] = None, db: Session = Depends(get_db),
+                   user: User = Depends(get_current_user)):
+    if chat_id:
+        _get_owned_chat(db, chat_id, user)
+    mode, docs = resolve_scope(db, MetadataStore(settings.full_metadata_db_path), chat_id, user.id)
+    return {"mode": mode, "documents": [_doc_to_out(doc) for doc in docs]}
 
 
 @router.get("/chats/{chat_id}/documents", response_model=List[DocumentOut])

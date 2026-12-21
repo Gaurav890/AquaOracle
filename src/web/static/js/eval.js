@@ -46,7 +46,7 @@
   }
 
   function groundednessBadge(rate) {
-    if (rate === null || rate === undefined) return '<span class="eval-badge">—</span>';
+    if (rate === null || rate === undefined) return '<span class="eval-badge">Not evaluated</span>';
     const cls = rate === 1 ? "eval-badge-pass" : "eval-badge-flag";
     return `<span class="eval-badge ${cls}">${fmtPct(rate)}</span>`;
   }
@@ -85,7 +85,7 @@
         <td>${fmtNum(r.avg_completion_tokens)}</td>
         <td>${fmtMs(r.avg_total_ms)}</td>
         <td>${r.total_estimated_cost_usd === null ? "—" : fmtCost(r.total_estimated_cost_usd)}</td>
-        <td>${groundednessBadge(r.groundedness_pass_rate)}</td>
+        <td>${groundednessBadge(r.groundedness_pass_rate)} · ${r.groundedness_evaluated} checked</td>
         <td>&#128077;${r.thumbs_up} &#128078;${r.thumbs_down} (${r.no_feedback} unrated)</td>
         <td>${r.containment_events || "—"}</td>
       </tr>`
@@ -116,15 +116,13 @@
       const tr = document.createElement("tr");
       tr.className = "eval-row-clickable";
       const feedback = log.user_feedback === "up" ? "\u{1F44D}" : log.user_feedback === "down" ? "\u{1F44E}" : "—";
-      const ungrounded = log.verification.ungrounded_citation_indices;
-      const groundedRate = ungrounded === null || ungrounded === undefined ? null : ungrounded.length === 0 ? 1 : 0;
       tr.innerHTML = `
         <td>${fmtDate(log.created_at)}</td>
         <td class="eval-cell-text">${esc(log.chat_title || "(untitled)")}</td>
         <td class="eval-cell-text"><button class="query-link">${esc(log.question)}</button></td>
         <td>${esc(log.provider.toUpperCase())}${log.model ? " / " + esc(log.model) : ""}</td>
         <td>${fmtMs(log.budget.total_ms)}</td>
-        <td>${groundednessBadge(groundedRate)}</td>
+        <td>${groundednessBadge(log.groundedness_passed == null ? null : Number(log.groundedness_passed))}</td>
         <td>${log.containment ? `<span class="eval-badge eval-badge-flag">${esc(log.containment.event)}</span>` : "—"}</td>
         <td>${feedback}</td>
       `;

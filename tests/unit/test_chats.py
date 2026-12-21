@@ -241,3 +241,97 @@ def test_send_message_on_cloud_provider_without_api_key_gets_a_friendly_error(cl
     history = client.get(f"/api/chats/{chat_id}/messages").json()
     assert len(history) == 2
     assert "No OpenAI API key on file" in history[1]["content"]
+
+
+def test_another_chat_can_finish_while_first_answer_is_streaming(client, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+    from src.api.services import chat_service
+    from src.generation.response_generator import RAGResponse
+
+    client = _signed_up(client)
+    chats = [client.post("/api/chats", json={}).json()["id"] for _ in range(2)]
+    _add_legacy_shared_document()
+    first_token, release = Event(), Event()
+
+    def build(**kwargs):
+        closed = Event()
+
+        def retrieve(**query):
+            assert query["doc_filter"] == {"doc_id": ["legacy_doc"]}
+            return query["query"]
+
+        def answer(question, result, on_token):
+            assert closed.is_set()
+            assert question == result
+            on_token("answer")
+            if question == "first":
+                first_token.set()
+                assert release.wait(5)
+            return RAGResponse("answer", [], "", {})
+
+        generator = SimpleNamespace(retrieval_pipeline=SimpleNamespace(retrieve=retrieve), answer=answer)
+        return generator, SimpleNamespace(close=closed.set)
+
+    monkeypatch.setattr(chat_service, "build_response_generator", build)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(client.post, f"/api/chats/{chats[0]}/messages", json={"message": "first"})
+        try:
+            assert first_token.wait(3)
+            second = pool.submit(client.post, f"/api/chats/{chats[1]}/messages", json={"message": "second"})
+            assert "event: done" in second.result(timeout=3).text
+        finally:
+            release.set()
+        assert "event: done" in first.result(timeout=3).text
+
+
+def test_followup_uses_bounded_same_chat_history_before_retrieval(client, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from src.api.services import chat_service
+    from src.chat.models import Message
+    from src.core.db import new_session
+    from src.generation.response_generator import RAGResponse
+
+    client = _signed_up(client)
+    chat, other = [client.post("/api/chats", json={}).json()["id"] for _ in range(2)]
+    _add_legacy_shared_document()
+    with new_session() as db:
+        db.add(Message(id="other", chat_id=other, role="user", content="Private note from another chat"))
+        for i in range(9):
+            db.add(Message(id=str(i), chat_id=chat, role="assistant" if i % 2 else "user",
+                           content=str(i) + " maps" * 600))
+        db.commit()
+
+    def rewrite(prompt, **kwargs):
+        history = json.loads(prompt.split("\n")[1])
+        assert "Current question to edit:\nHow many of those were maps?" in prompt
+        assert [m["text"][0] for m in history] == list("345678")
+        assert all(len(m["text"]) <= 1200 for m in history)
+        return "How many archival items were maps?"
+
+    def retrieve(query, **kwargs):
+        assert query == "How many of those were maps?\nHow many archival items were maps?"
+        return query
+
+    generator = SimpleNamespace(
+        retrieval_pipeline=SimpleNamespace(retrieve=retrieve),
+        answer=lambda question, result, on_token: RAGResponse(result, [], "", {}),
+    )
+    monkeypatch.setattr(chat_service, "_get_ollama_client", lambda: SimpleNamespace(generate=rewrite))
+    monkeypatch.setattr(chat_service, "build_response_generator",
+                        lambda **kwargs: (generator, SimpleNamespace(close=lambda: None)))
+    response = client.post(f"/api/chats/{chat}/messages", json={"message": "How many of those were maps?"})
+    assert "How many archival items were maps?" in response.text
+    assert client.get("/api/eval/logs").json()[0]["question"] == "How many of those were maps?"
+
+
+def test_stale_preview_does_not_send_or_persist_question(client):
+    client = _signed_up(client)
+    chat_id = client.post("/api/chats", json={}).json()["id"]
+    assert client.get("/api/document-scope").json() == {"mode": "library", "documents": []}
+    _add_legacy_shared_document()
+    result = client.post(f"/api/chats/{chat_id}/messages", json={"message": "hello", "source_ids": []})
+    assert result.status_code == 409
+    assert client.get(f"/api/chats/{chat_id}/messages").json() == []

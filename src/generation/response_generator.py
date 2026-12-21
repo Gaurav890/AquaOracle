@@ -83,6 +83,13 @@ class ResponseGenerator:
             doc_filter=doc_filter,
         )
 
+        return self.answer(question, retrieval_result, on_token)
+
+    def answer(
+        self, question: str, retrieval_result: RetrievalResult,
+        on_token: Optional[Callable[[str], None]] = None,
+    ) -> RAGResponse:
+        """Generate from an in-memory retrieval result after releasing the index."""
         # Step 2: Build prompt
         prompt = build_rag_prompt(
             question=question,

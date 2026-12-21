@@ -74,6 +74,7 @@ class MessageOut(BaseModel):
 
 class SendMessageRequest(BaseModel):
     message: str = Field(min_length=1)
+    source_ids: Optional[List[str]] = None
 
 
 class FeedbackRequest(BaseModel):

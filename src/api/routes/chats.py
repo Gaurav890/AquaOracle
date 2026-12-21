@@ -7,7 +7,9 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
+from sqlalchemy import func
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from src.api.deps import get_current_user, get_db
 from src.api.models.schemas import (
@@ -20,10 +22,8 @@ from src.api.models.schemas import (
     SendMessageRequest,
 )
 from src.api.services.chat_service import (
-    build_response_generator,
+    prepare_answer,
     get_decrypted_api_key,
-    retrieval_config,
-    vector_store_lock,
 )
 from src.api.services.streaming import sse_event, stream_chat_response
 from src.auth.models import User
@@ -135,6 +135,26 @@ def send_message(
 ):
     chat = _get_owned_chat(db, chat_id, user)
 
+    metadata_store = MetadataStore(settings.full_metadata_db_path)
+    allowed_doc_ids = get_allowed_doc_ids(db, metadata_store, chat_id=chat.id, user_id=user.id)
+
+    if payload.source_ids is not None and set(payload.source_ids) != set(allowed_doc_ids):
+        raise HTTPException(status_code=409, detail="The search sources changed. Review the updated list and send again.")
+
+    recent = (
+        db.query(Message.role, func.substr(Message.content, 1, 1200), QueryLog.containment_json)
+        .outerjoin(QueryLog, QueryLog.message_id == Message.id)
+        .filter(Message.chat_id == chat.id)
+        .order_by(Message.created_at.desc(), Message.id.desc()).limit(6).all()
+    )
+    history = []
+    for role, text, containment in reversed(recent):
+        if containment:
+            # An error or empty-library notice supplies no answer for a follow-up.
+            if history and history[-1]["role"] == "user":
+                history.pop()
+        else:
+            history.append({"role": role, "text": text})
     # Persist the user's message before generation starts, so a reload
     # always shows it even if generation fails partway through.
     user_message = Message(id=uuid.uuid4().hex, chat_id=chat.id, role="user", content=payload.message)
@@ -213,9 +233,6 @@ def send_message(
         db.commit()
         return assistant_message.id
 
-    metadata_store = MetadataStore(settings.full_metadata_db_path)
-    allowed_doc_ids = get_allowed_doc_ids(db, metadata_store, chat_id=chat.id, user_id=user.id)
-
     async def generate():
         if not allowed_doc_ids:
             # Short-circuit rather than querying Qdrant with an empty
@@ -233,28 +250,28 @@ def send_message(
         if chat.provider != "ollama":
             api_key = get_decrypted_api_key(db, user.id, chat.provider)
 
-        with vector_store_lock:
-            try:
-                response_gen, vector_store = build_response_generator(
-                    provider=chat.provider, model=chat.model, api_key=api_key
-                )
-            except MissingApiKeyError as e:
-                persist_error(str(e), containment_event="missing_api_key")
-                yield sse_event("error", {"message": str(e)})
-                return
-            try:
-                async for chunk in stream_chat_response(
-                    response_gen,
-                    question=payload.message,
-                    top_k=retrieval_config.vector_top_k,
-                    top_n=retrieval_config.rerank_top_n,
-                    doc_filter={"doc_id": allowed_doc_ids},
-                    on_done=persist_assistant_message,
-                    on_error=persist_error,
-                ):
-                    yield chunk
-            finally:
-                vector_store.close()
+        try:
+            generator, result, resolved_question = await run_in_threadpool(
+                prepare_answer, question=payload.message, history=history,
+                doc_ids=allowed_doc_ids, provider=chat.provider, model=chat.model, api_key=api_key,
+            )
+        except Exception as exc:
+            event = "missing_api_key" if isinstance(exc, MissingApiKeyError) else "generation_error"
+            persist_error(str(exc), containment_event=event)
+            yield sse_event("error", {"message": str(exc)})
+            return
+
+        answer_question = payload.message
+        if resolved_question != payload.message:
+            answer_question = (
+                f"Possible reference from the conversation: {resolved_question}\n"
+                f"Answer this current request using the source documents: {payload.message}"
+            )
+        async for chunk in stream_chat_response(
+            generator, answer_question, result,
+            on_done=persist_assistant_message, on_error=persist_error,
+        ):
+            yield chunk
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 

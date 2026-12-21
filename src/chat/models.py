@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import Column, DateTime, ForeignKey, String, Text
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, String, Text
 
 from src.core.db import Base
 
@@ -44,3 +44,17 @@ class ChatDocument(Base):
     chat_id = Column(String, ForeignKey("chats.id", ondelete="CASCADE"), primary_key=True)
     doc_id = Column(String, primary_key=True)  # soft reference — documents table lives in MetadataStore's schema
     added_at = Column(DateTime, default=datetime.utcnow)
+
+
+class IndexingJob(Base):
+    __tablename__ = "indexing_jobs"
+
+    id = Column(String, primary_key=True)
+    chat_id = Column(String, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False, index=True)
+    file_name = Column(String, nullable=False)
+    path = Column(Text, nullable=False)
+    share = Column(Boolean, nullable=False, default=False)
+    status = Column(String, nullable=False, default="queued")
+    stage = Column(String, nullable=False, default="Queued")
+    doc_id = Column(String, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

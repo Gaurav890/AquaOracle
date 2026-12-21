@@ -238,6 +238,21 @@ rag web                 # Native (Poetry)
 rag web --port 8080     # Use a different port
 ```
 
+The composer lists the PDFs that the next question will search. Expand the list to open
+a source. Uploads are indexed in the background. The Documents drawer shows progress
+and lets you retry a failed upload. A PDF joins the chat's search scope once indexing
+finishes. Queued or interrupted uploads resume when the single-process web server restarts.
+
+For follow-ups, the local model can clarify the question using the last six messages in
+the current chat (up to 1,200 characters per message). Retrieval uses the clarified
+question and the current source list. The selected answer provider receives the current
+question, its clarification when needed, and the retrieved excerpts.
+
+Evaluations report the fraction of checked answers whose citation numbers match
+retrieved passages. Failed requests, empty libraries, and short answers without a
+citation check display **Not evaluated**. Substantial answers flagged for missing
+citations count as failed checks.
+
 **Before first run**, the app needs a `SECRET_KEY` in `.env` (used to encrypt stored provider
 API keys — the app refuses to start without one):
 

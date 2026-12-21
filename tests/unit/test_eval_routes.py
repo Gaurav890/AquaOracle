@@ -150,3 +150,34 @@ def test_summary_groundedness_rate_reflects_ungrounded_citations(client, monkeyp
 
     r = client.get("/api/eval/summary?scope=mine")
     assert r.json()[0]["groundedness_pass_rate"] == 0.0
+
+
+def test_groundedness_excludes_unchecked_queries_from_rate(client):
+    import json
+    from src.core.db import new_session
+    from src.eval.models import QueryLog
+
+    client = _signed_up(client)
+    chat = client.post("/api/chats", json={}).json()["id"]
+    for i in range(6):
+        client.post(f"/api/chats/{chat}/messages", json={"message": str(i)})
+    assert client.get("/api/eval/summary").json()[0]["groundedness_pass_rate"] is None
+    with new_session() as db:
+        logs = db.query(QueryLog).order_by(QueryLog.question).all()
+        checks = [
+            ([1], [], False), ([1], [], False), ([7], [7], False),
+            ([], [], False), ([], [], True), ([], [], False),
+        ]
+        for row, (cited, invalid, missing) in zip(logs, checks):
+            row.verification_json = json.dumps({
+                "cited_indices": cited, "ungrounded_citation_indices": invalid, "no_citations_flag": missing
+            })
+        for row in logs[:-1]:
+            row.containment_json = None
+        db.commit()
+    results = {r["question"]: r["groundedness_passed"] for r in client.get("/api/eval/logs").json()}
+    assert results == {"0": True, "1": True, "2": False, "3": None, "4": False, "5": None}
+    summary = client.get("/api/eval/summary").json()[0]
+    assert summary["count"] == 6
+    assert summary["groundedness_evaluated"] == 4
+    assert summary["groundedness_pass_rate"] == pytest.approx(2 / 4)

@@ -13,13 +13,11 @@ to leave in a normal `pytest tests/` sweep too.
 """
 
 import socket
-from pathlib import Path
+import pymupdf
 
 import pytest
 
 from src.core.config import settings
-
-FIXTURE_PDF = Path(__file__).resolve().parents[2] / "soc" / "CMS,2017.pdf"
 
 
 def _ollama_reachable() -> bool:
@@ -56,12 +54,20 @@ def scratch_index(tmp_path, monkeypatch):
     graph_store_module.reset_graph_store_singleton()
 
 
-def test_full_ingest_and_query_pipeline_against_real_ollama(scratch_index):
-    assert FIXTURE_PDF.exists(), f"fixture PDF missing: {FIXTURE_PDF}"
+def test_full_ingest_and_query_pipeline_against_real_ollama(scratch_index, tmp_path):
+    fixture_pdf = tmp_path / "archive.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_textbox((50, 50, 500, 500), (
+            "The spring archive holds forty-two maps. Staff photographed each map twice, "
+            "recorded the shelf number and stored each sheet in its own sleeve. "
+            "The inventory began in March and finished in June."
+        ))
+        pdf.save(fixture_pdf)
 
     from src.document_processing.ingestion_service import ingest_pdf
 
-    result = ingest_pdf(FIXTURE_PDF)
+    result = ingest_pdf(fixture_pdf)
 
     assert result.success, f"ingestion failed: {result.error}"
     assert result.chunks > 0

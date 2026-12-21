@@ -1,17 +1,6 @@
-"""Builds a ResponseGenerator for one request, reusing warm singletons for
-the expensive-to-reload collaborators (embedder, reranker, LLM client) the
-same way src/web/app.py does — but see that file's module docstring for why
-VectorStore itself is deliberately NOT kept warm (Qdrant's embedded mode
-holds an exclusive lock on its storage path).
+"""Build the web retrieval pipeline lazily and release its index before generation."""
 
-The singletons are created lazily (on first real use, not at import time) so
-that importing this module — and building the FastAPI app, which imports
-every route module up front — doesn't require a live Ollama server. That
-matters for tests that only exercise auth/chat-CRUD endpoints and never
-actually generate an answer.
-"""
-
-import threading
+import json
 from typing import Optional, Tuple
 
 from loguru import logger
@@ -27,7 +16,7 @@ from src.generation.provider_factory import create_llm_client
 from src.generation.response_generator import ResponseGenerator
 from src.graph.graph_store import get_graph_store
 from src.indexing.metadata_store import MetadataStore
-from src.indexing.vector_store import VectorStore
+from src.indexing.vector_store import VectorStore, index_lock
 from src.retrieval.context_assembler import ContextAssembler
 from src.retrieval.reranker import Reranker
 from src.retrieval.retrieval_pipeline import RetrievalPipeline
@@ -37,9 +26,6 @@ log = logger.bind(name="ChatService")
 
 model_config = load_model_config()
 retrieval_config = load_retrieval_config()
-
-# Serializes all access to the embedded Qdrant store within this process.
-vector_store_lock = threading.Lock()
 
 _embedder: Optional[OllamaEmbedder] = None
 _reranker: Optional[Reranker] = None
@@ -108,7 +94,7 @@ def build_response_generator(
 ) -> Tuple[ResponseGenerator, VectorStore]:
     """
     Open a fresh VectorStore-backed pipeline for one request. Caller must
-    call vector_store.close() when done (use vector_store_lock around the
+    call vector_store.close() when done (use index_lock around the
     whole open-use-close cycle).
 
     `api_key` is the caller's already-decrypted key for `provider`, required
@@ -123,25 +109,67 @@ def build_response_generator(
         path=settings.full_vector_store_path,
         embedding_dim=model_config.embed_dimensions,
     )
-    vector_retriever = VectorRetriever(
-        vector_store=vector_store,
-        embedder=_get_embedder(),
-        top_k=retrieval_config.vector_top_k,
-    )
-    context_assembler = ContextAssembler(max_context_tokens=retrieval_config.max_context_tokens)
-    retrieval_pipeline = RetrievalPipeline(
-        vector_retriever=vector_retriever,
-        reranker=_get_reranker(),
-        context_assembler=context_assembler,
-        rerank_enabled=retrieval_config.rerank_enabled,
-        graph_expansion_enabled=retrieval_config.graph_expansion_enabled,
-        graph_store=get_graph_store() if retrieval_config.graph_expansion_enabled else None,
-        metadata_store=MetadataStore(settings.full_metadata_db_path)
-        if retrieval_config.graph_expansion_enabled else None,
-        graph_max_hops=retrieval_config.graph_max_hops,
-        graph_max_neighbors=retrieval_config.graph_max_neighbors,
-        graph_similarity_threshold=retrieval_config.graph_similarity_threshold,
-        graph_include_sequential=retrieval_config.graph_include_sequential,
-    )
-    response_gen = ResponseGenerator(retrieval_pipeline=retrieval_pipeline, llm_client=llm_client)
+    try:
+        vector_retriever = VectorRetriever(
+            vector_store=vector_store,
+            embedder=_get_embedder(),
+            top_k=retrieval_config.vector_top_k,
+        )
+        context_assembler = ContextAssembler(max_context_tokens=retrieval_config.max_context_tokens)
+        retrieval_pipeline = RetrievalPipeline(
+            vector_retriever=vector_retriever,
+            reranker=_get_reranker(),
+            context_assembler=context_assembler,
+            rerank_enabled=retrieval_config.rerank_enabled,
+            graph_expansion_enabled=retrieval_config.graph_expansion_enabled,
+            graph_store=get_graph_store() if retrieval_config.graph_expansion_enabled else None,
+            metadata_store=MetadataStore(settings.full_metadata_db_path)
+            if retrieval_config.graph_expansion_enabled else None,
+            graph_max_hops=retrieval_config.graph_max_hops,
+            graph_max_neighbors=retrieval_config.graph_max_neighbors,
+            graph_similarity_threshold=retrieval_config.graph_similarity_threshold,
+            graph_include_sequential=retrieval_config.graph_include_sequential,
+        )
+        response_gen = ResponseGenerator(retrieval_pipeline=retrieval_pipeline, llm_client=llm_client)
+    except Exception:
+        vector_store.close()
+        raise
     return response_gen, vector_store
+
+
+def prepare_answer(*, question, history, doc_ids, provider, model, api_key):
+    """Runs on a worker thread. Only retrieval needs exclusive index access."""
+    search_question = question
+    if history:
+        # Resolve references locally even when the answering provider is remote.
+        transcript = json.dumps(history, ensure_ascii=False)
+        request = (
+            f"Recent conversation (oldest first):\n{transcript}\n\n"
+            f"Current question to edit:\n{question}\n\nStandalone version of the current question:"
+        )
+        try:
+            rewritten = _get_ollama_client().generate(
+                prompt=request,
+                system_prompt=(
+                    "Edit only the current question. Replace ambiguous references such as 'it' or "
+                    "'those' with the names they refer to in the recent conversation. Keep the "
+                    "action, subject and constraints of the current question. Do not answer it "
+                    "or combine it with earlier requests. If already clear, copy it verbatim."
+                ),
+                max_tokens=192,
+            ).strip()
+            search_question = rewritten or question
+        except Exception:
+            log.warning("Local question rewrite unavailable; using the original question")
+
+    retrieval_query = question if search_question == question else f"{question}\n{search_question}"
+    with index_lock:
+        generator, store = build_response_generator(provider=provider, model=model, api_key=api_key)
+        try:
+            result = generator.retrieval_pipeline.retrieve(
+                query=retrieval_query, top_k=retrieval_config.vector_top_k,
+                top_n=retrieval_config.rerank_top_n, doc_filter={"doc_id": doc_ids},
+            )
+        finally:
+            store.close()
+    return generator, result, search_question
