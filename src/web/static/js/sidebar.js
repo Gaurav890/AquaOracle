@@ -12,22 +12,24 @@ const Sidebar = (function () {
       item.className = "chat-item" + (chat.id === activeChatId ? " active" : "");
       item.dataset.chatId = chat.id;
 
-      const title = document.createElement("span");
+      const title = document.createElement("button");
       title.className = "chat-item-title";
       title.textContent = chat.title;
+      title.addEventListener("click", () => selectChat(chat.id));
+      if (chat.id === activeChatId) title.setAttribute("aria-current", "page");
       item.appendChild(title);
 
-      const del = document.createElement("span");
+      const del = document.createElement("button");
       del.className = "chat-item-delete";
       del.textContent = "×";
       del.title = "Delete chat";
+      del.setAttribute("aria-label", "Delete chat: " + chat.title);
       del.addEventListener("click", (e) => {
         e.stopPropagation();
         deleteChat(chat.id);
       });
       item.appendChild(del);
 
-      item.addEventListener("click", () => selectChat(chat.id));
       listEl.appendChild(item);
     }
   }
@@ -40,13 +42,14 @@ const Sidebar = (function () {
   function selectChat(chatId) {
     activeChatId = chatId;
     render();
-    if (onSelectCallback) onSelectCallback(chatId);
+    return onSelectCallback?.(chatId);
   }
 
   async function createChat() {
     const chat = await API.post("/api/chats", {});
     chats.unshift(chat);
-    selectChat(chat.id);
+    await selectChat(chat.id);
+    return chat.id;
   }
 
   async function deleteChat(chatId) {
@@ -76,10 +79,9 @@ const Sidebar = (function () {
       onSelectCallback = onSelect;
       document.getElementById("new-chat-btn").addEventListener("click", createChat);
       await refresh();
-      if (chats.length > 0) {
-        selectChat(chats[0].id);
-      }
+      await selectChat(chats[0]?.id ?? null);
     },
+    createChat,
     getActiveChatId: () => activeChatId,
     touchChat,
   };

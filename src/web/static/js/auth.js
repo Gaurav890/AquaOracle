@@ -11,10 +11,16 @@
 
   tabs.forEach((tab) => {
     tab.addEventListener("click", () => {
-      tabs.forEach((t) => t.classList.remove("active"));
-      tab.classList.add("active");
+      tabs.forEach((t) => {
+        t.classList.toggle("active", t === tab);
+        t.setAttribute("aria-pressed", String(t === tab));
+      });
       errorEl.textContent = "";
       const isLogin = tab.dataset.tab === "login";
+      document.getElementById("auth-heading").textContent = isLogin ? "Welcome back." : "Create an account.";
+      document.getElementById("auth-subtitle").textContent = isLogin
+        ? "Log in to your research workspace."
+        : "Create your own document workspace.";
       loginForm.style.display = isLogin ? "block" : "none";
       signupForm.style.display = isLogin ? "none" : "block";
     });

@@ -34,6 +34,7 @@ const Settings = (function () {
 
     const input = document.createElement("input");
     input.type = "password";
+    input.setAttribute("aria-label", provider + " API key");
     input.placeholder = `${provider} API key`;
     actions.appendChild(input);
 
@@ -67,11 +68,11 @@ const Settings = (function () {
 
   function open() {
     load();
-    overlay.classList.add("open");
+    overlay.showModal();
   }
 
   function close() {
-    overlay.classList.remove("open");
+    overlay.close();
   }
 
   document.getElementById("settings-btn").addEventListener("click", open);
@@ -99,11 +100,11 @@ const ChatProvider = (function () {
     select.value = currentProvider;
     modelInput.value = currentModel || "";
     errorEl.style.display = "none";
-    overlay.classList.add("open");
+    overlay.showModal();
   }
 
   function close() {
-    overlay.classList.remove("open");
+    overlay.close();
   }
 
   async function save() {
