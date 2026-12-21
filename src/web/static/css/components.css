@@ -1,89 +1,85 @@
-/* ---------- Auth page ---------- */
-
-.auth-page {
-  min-height: 100vh;
-  display: flex;
+/* Shared identity and account screens */
+.wordmark {
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  padding: var(--space-5);
+  gap: 10px;
+  color: inherit;
+  font: 600 25px/1 var(--font-display);
+  letter-spacing: -1.4px;
 }
-
-.auth-card {
-  width: 100%;
-  max-width: 360px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  padding: var(--space-6);
+.brand-mark {
+  width: 27px;
+  height: 27px;
+  display: inline-grid;
+  place-items: center;
+  border: 2px solid currentColor;
+  border-radius: 48% 52% 50% 33%;
+  transform: rotate(-35deg);
 }
-
-.auth-brand {
-  font-size: var(--text-lg);
-  font-weight: 600;
-  margin-bottom: var(--space-1);
+.brand-mark::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  border: 2px solid currentColor;
+  border-radius: inherit;
 }
-
-.auth-brand .accent {
-  color: var(--color-accent);
+.auth-page {
+  display: grid;
+  grid-template-columns: 1.05fr 1fr;
+  min-height: 100vh;
+  min-height: 100svh;
 }
-
-.auth-subtitle {
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-  margin-bottom: var(--space-6);
+.auth-cover, .workspace-cover {
+  background-color: #123d3e;
+  background-image: linear-gradient(0deg, rgba(7,37,38,.95), rgba(7,37,38,.06) 80%),
+                    url("/images/river-delta.webp");
+  background-position: center;
+  background-size: cover;
+  color: #fffef3;
 }
-
-.auth-tabs {
-  display: flex;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  margin-bottom: var(--space-5);
-  overflow: hidden;
-}
-
-.auth-tab {
-  flex: 1;
-  padding: var(--space-2);
-  text-align: center;
-  font-size: var(--text-sm);
-  color: var(--color-text-muted);
-  cursor: pointer;
-}
-
-.auth-tab.active {
-  background: var(--color-surface-2);
-  color: var(--color-text);
-}
-
-.auth-field {
+.auth-cover {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  margin-bottom: var(--space-4);
+  justify-content: space-between;
+  padding: clamp(28px, 4.4vw, 80px);
 }
-
-.auth-field label {
-  font-size: var(--text-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--color-text-faint);
+.auth-cover .wordmark { align-self: flex-start; text-shadow: 0 1px 8px #123d3e; }
+.cover-copy { margin-top: 96px; }
+.auth-cover h1, .workspace-cover h1, .auth-card h2, .eval-main h1, .starter-heading {
+  font-family: var(--font-display);
+  font-weight: 400;
+  letter-spacing: -.05em;
+  line-height: 1;
 }
-
-.auth-submit {
-  width: 100%;
-  margin-top: var(--space-2);
+.auth-cover h1 { font-size: clamp(64px, 6.8vw, 120px); }
+.auth-cover em, .workspace-cover em { color: #d9edbc; }
+.cover-copy p, .workspace-cover p { max-width: 35ch; margin-top: 20px; line-height: 1.6; }
+.cover-copy p { font-size: 17px; }
+.auth-panel { display: grid; place-items: center; padding: 56px 30px; }
+.auth-card { width: min(100%, 360px); }
+.auth-card h2 { font-size: clamp(40px, 4vw, 58px); }
+.auth-subtitle { color: var(--color-text-muted); margin: 12px 0 34px; font-size: 16px; }
+.auth-tabs {
+  display: flex;
+  gap: 3px;
+  padding: 4px;
+  background: #e6ebe2;
+  border-radius: var(--radius-md);
+  margin-bottom: 24px;
 }
-
-.auth-error {
-  min-height: 18px;
-  margin-bottom: var(--space-3);
-}
-
+.auth-tab { flex: 1; padding: 9px; color: var(--color-text-muted); border-radius: 4px; }
+.auth-tab.active { background: var(--color-surface); color: var(--color-text); box-shadow: 0 1px 4px #193e301a; }
+.auth-field { display: grid; gap: 6px; margin-bottom: 18px; }
+.auth-field label { font-weight: 550; font-size: var(--text-sm); }
+.auth-field input { width: 100%; padding: 12px; background: var(--color-surface); }
+.auth-submit { width: 100%; justify-content: space-between; margin-top: 8px; min-height: 46px; }
+.auth-error:not(:empty) { margin-bottom: 18px; }
 /* App shell layout */
 
 .app-shell {
   display: flex;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 
@@ -98,27 +94,17 @@
   flex-direction: column;
 }
 
-.sidebar-header {
-  padding: var(--space-4);
-  border-bottom: 1px solid var(--color-border);
+.sidebar-header { padding: 30px 20px 12px; }
+.sidebar .wordmark { margin-bottom: 30px; }
+.new-chat-btn { width: 100%; justify-content: flex-start; }
+.nav-label {
+  color: var(--color-text-faint);
+  margin: 16px 22px 4px;
+  font: 600 11px/1.5 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: .1em;
 }
-
-.sidebar-brand {
-  font-size: var(--text-md);
-  font-weight: 600;
-  margin-bottom: var(--space-3);
-}
-
-.sidebar-brand .accent {
-  color: var(--color-accent);
-}
-
-.new-chat-btn {
-  width: 100%;
-  justify-content: flex-start;
-  gap: var(--space-2);
-}
-
+.nav-toggle { display: none; }
 .chat-list {
   flex: 1;
   overflow-y: auto;
@@ -164,7 +150,7 @@
   padding: 0 var(--space-1);
 }
 
-.chat-item:hover .chat-item-delete {
+.chat-item:hover .chat-item-delete, .chat-item:focus-within .chat-item-delete {
   opacity: 1;
 }
 
@@ -172,31 +158,13 @@
   color: var(--color-danger);
 }
 
-.sidebar-footer {
-  padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--color-border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  font-size: var(--text-sm);
-  color: var(--color-text-muted);
-}
-
-.sidebar-footer #user-email {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sidebar-footer-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-shrink: 0;
-}
-
+.sidebar-footer { padding: 12px; border-top: 1px solid var(--color-border); }
+.sidebar-footer-actions { display: grid; gap: 3px; }
+.sidebar-footer-actions .btn { justify-content: space-between; }
+.sidebar-footer .btn:hover { background: var(--color-surface-2); }
+.account-row { display: flex; align-items: center; gap: 6px; margin-top: 10px; border-top: 1px solid var(--color-border); padding: 12px 0 0 14px; }
+#user-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--color-text-muted); }
+.account-row #user-email { flex: 1; }
 /* ---------- Main chat column ---------- */
 
 .chat-main {
@@ -261,14 +229,32 @@
   gap: var(--space-5);
 }
 
-.empty-state {
-  max-width: 760px;
-  margin: var(--space-8) auto;
-  text-align: center;
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
+.empty-state { max-width: 760px; margin: clamp(0px, 3vh, 34px) auto; }
+.workspace-cover {
+  border-radius: 12px;
+  padding: clamp(26px, 4vw, 52px);
+  background-image: linear-gradient(95deg, #103b3cee 5%, #103b3ccc 36%, transparent 95%),
+                    url("/images/river-delta.webp");
 }
-
+.workspace-cover h1 { font-size: clamp(46px, 5vw, 76px); }
+.workspace-cover p { margin: 16px 0 22px; }
+.cover-action { color: #183c34; background: #e2efcf; gap: 20px; }
+.cover-action:hover { background: #f1fadf; }
+.starter-heading { font-size: 27px; margin: 29px 0 15px; }
+.starters { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.starters button {
+  text-align: left;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 17px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.starters button:hover { border-color: var(--color-accent); }
+.starters span { color: var(--color-accent); }
 .message {
   display: flex;
   flex-direction: column;
@@ -512,20 +498,8 @@
 
 /* ---------- Modals ---------- */
 
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: none;
-  align-items: center;
-  justify-content: center;
-  z-index: 100;
-}
-
-.modal-overlay.open {
-  display: flex;
-}
-
+.modal-overlay { padding: 0; border: 0; max-width: none; max-height: none; overflow: visible; color: inherit; background: transparent; border-radius: var(--radius-lg); }
+.modal-overlay::backdrop { background: rgba(16,37,32,.44); }
 .modal {
   width: 420px;
   max-width: calc(100vw - var(--space-6));
@@ -880,4 +854,78 @@
   opacity: 1;
   background: var(--color-surface-2);
   color: var(--color-accent);
+}
+
+.chat-item-title { text-align: left; min-width: 0; white-space: nowrap; padding: 4px 0; }
+.chat-item-delete { min-width: 28px; min-height: 28px; }
+.chat-list:empty::after { content: "No chats yet"; color: var(--color-text-faint); font-size: 13px; margin-left: 14px; }
+.chat-topbar { min-height: 64px; gap: 8px; }
+.chat-title-input { flex: 1; width: 0; min-width: 0; text-overflow: ellipsis; }
+.chat-topbar-actions { min-width: 0; }
+.provider-badge { max-width: 22vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer { padding-bottom: max(16px, env(safe-area-inset-bottom)); background: var(--color-canvas); }
+.composer-inner { background: var(--color-surface); border-radius: 12px; align-items: center; }
+.composer-inner:focus-within { border-color: var(--color-accent); }
+.composer-input { min-width: 0; }
+.message { overflow-wrap: anywhere; }
+.message-assistant::before { content: "AquaOracle"; color: var(--color-accent); font: 600 17px var(--font-display); }
+.message-sources { gap: 6px; }
+.source-chip { padding: 4px 8px; border-color: var(--color-border-strong); background: var(--color-surface); }
+.doc-drawer-header { min-height: 64px; }
+.upload-zone:focus-within { outline: 2px solid var(--color-accent); }
+.eval-main h1 { font-size: clamp(44px, 5vw, 72px); }
+.eval-main { padding-top: clamp(32px, 5vw, 68px); gap: 32px; }
+.eval-table-wrap { background: var(--color-surface); }
+.eval-table th { background: #e8ede4; }
+.eval-section-header h2 { font: 400 25px var(--font-display); }
+@media (max-width: 1100px) {
+  .doc-drawer.open { position: fixed; right: 0; top: 0; bottom: 0; z-index: 2; box-shadow: var(--shadow-popover); }
+}
+@media (max-width: 720px) {
+  .auth-page { display: flex; flex-direction: column; }
+  .auth-cover { padding: 22px 24px 26px; }
+  .auth-cover h1 { font-size: 48px; }
+  .auth-cover h1 br { display: none; }
+  .auth-cover h1 em::before { content: " "; }
+  .cover-copy { margin-top: 38px; }
+  .cover-copy p { font-size: 14px; margin-top: 10px; }
+  .auth-panel { padding: 34px 24px; }
+  .auth-subtitle { margin-bottom: 20px; }
+  .app-shell { flex-direction: column; }
+  .sidebar { display: none; width: 100%; max-height: 50dvh; border-right: 0; border-bottom: 1px solid var(--color-border); }
+  .sidebar.nav-open { display: flex; }
+  .sidebar-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px; }
+  .sidebar .wordmark { margin: 0; font-size: 22px; }
+  .new-chat-btn { width: auto; }
+  .nav-label { margin-top: 0; }
+  .nav-toggle { display: inline-flex; padding: 6px 10px; }
+  .sidebar-footer { padding: 4px 12px; }
+  .sidebar-footer-actions { display: flex; }
+  .account-row { margin: 0; padding: 3px 12px; }
+  .chat-main { min-height: 0; }
+  .chat-topbar { min-height: 54px; padding: 8px 12px; }
+  .chat-topbar-actions { gap: 4px; }
+  .chat-topbar-actions .btn { padding: 6px 8px; }
+  .chat-title-input { font-size: 14px; padding-inline: 2px; }
+  .messages { padding: 14px; }
+  .empty-state { margin: 0 auto; }
+  .starters { grid-template-columns: 1fr; gap: 8px; }
+  .starters button { padding: 13px; }
+  .doc-drawer { width: min(100%, 360px); }
+  .composer { padding-inline: 12px; }
+  .eval-topbar { padding: 14px 12px; gap: 6px; flex-wrap: wrap; }
+  .eval-topbar .wordmark { font-size: 22px; }
+  .eval-topbar #user-email { display: none; }
+  .eval-topbar-actions { gap: 4px; }
+  .eval-main { padding-inline: 16px; }
+  .provider-row { flex-wrap: wrap; }
+  .provider-row-actions { flex-wrap: wrap; }
+}
+@media (hover: none) { .chat-item .chat-item-delete { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .typing-indicator .dot { animation: none; } }
+.query-link { text-align: left; color: var(--color-accent); padding: 4px 0; }
+.query-link:hover { text-decoration: underline; }
+.scope-note { padding: 12px 0; color: var(--color-text-muted); font-size: var(--text-sm); }
+@media (max-width: 720px) {
+  .workspace-cover { background-image: linear-gradient(95deg, #103b3cf0, #103b3cbb 68%, #103b3c44), url("/images/river-delta.webp"); }
 }

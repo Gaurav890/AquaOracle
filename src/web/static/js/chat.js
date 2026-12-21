@@ -1,5 +1,6 @@
 const Chat = (function () {
   let currentChatId = null;
+  const pendingChats = new Set();
 
   const messagesEl = document.getElementById("messages");
   const emptyStateEl = document.getElementById("empty-state");
@@ -11,7 +12,7 @@ const Chat = (function () {
   function setComposerEnabled(enabled) {
     composerInput.disabled = !enabled;
     sendBtn.disabled = !enabled;
-    titleInput.disabled = !enabled;
+    titleInput.disabled = !enabled || !currentChatId;
   }
 
   function formatPageAndLines(pageNumbers, lineRanges) {
@@ -39,7 +40,10 @@ const Chat = (function () {
       const chip = document.createElement("a");
       chip.className = "source-chip";
       const locator = formatPageAndLines(s.page_numbers, s.line_ranges);
-      chip.textContent = `[${s.index}] ${s.doc_id}${locator ? " " + locator : ""}`;
+      // Web uploads carry a unique storage prefix. Keep the original ID in the PDF link.
+      const name = s.doc_id.replace(/^[0-9a-f]{32}_/, "").replace(/_/g, " ");
+      chip.textContent = `[${s.index}] ${name}${locator ? " · " + locator : ""}`;
+      chip.title = s.section || name;
 
       const firstPage = s.page_numbers && s.page_numbers.length ? s.page_numbers[0] : null;
       chip.href = `/api/documents/${encodeURIComponent(s.doc_id)}/file${firstPage ? `#page=${firstPage}` : ""}`;
@@ -114,24 +118,33 @@ const Chat = (function () {
   }
 
   async function load(chatId) {
+    setComposerEnabled(false);
+    providerBadge.disabled = true;
+    composerInput.value = "";
+    composerInput.style.height = "auto";
     if (!chatId) {
       currentChatId = null;
       clearMessages();
       messagesEl.appendChild(emptyStateEl);
+      providerBadge.textContent = "Ollama";
       titleInput.value = "";
-      setComposerEnabled(false);
+      setComposerEnabled(true);
       return;
     }
 
     currentChatId = chatId;
+    clearMessages();
     const [chat, messages] = await Promise.all([
       API.get(`/api/chats/${chatId}`),
       API.get(`/api/chats/${chatId}/messages`),
     ]);
 
+    if (currentChatId !== chatId) return;
+    providerBadge.disabled = false;
     titleInput.value = chat.title;
     providerBadge.textContent = `${chat.provider.toUpperCase()}${chat.model ? " · " + chat.model : ""}`;
     clearMessages();
+    if (!messages.length) messagesEl.appendChild(emptyStateEl);
     for (const m of messages) {
       appendMessage({
         role: m.role,
@@ -142,13 +155,15 @@ const Chat = (function () {
         userFeedback: m.user_feedback,
       });
     }
-    setComposerEnabled(true);
-    composerInput.focus();
+    setComposerEnabled(!pendingChats.has(chatId));
   }
 
   function send() {
     const text = composerInput.value.trim();
-    if (!text || !currentChatId) return;
+    const chatId = currentChatId;
+    if (!text || !chatId || composerInput.disabled || pendingChats.has(chatId)) return;
+    pendingChats.add(chatId);
+    emptyStateEl.remove();
 
     composerInput.value = "";
     composerInput.style.height = "auto";
@@ -158,14 +173,24 @@ const Chat = (function () {
     const assistantBubble = appendMessage({ role: "assistant", content: "", pending: true });
     let accumulated = "";
 
+    function finish() {
+      pendingChats.delete(chatId);
+      if (currentChatId !== chatId) return;
+      if (!assistantBubble.isConnected) {
+        load(chatId);
+        return;
+      }
+      setComposerEnabled(true);
+    }
+
     API.streamPost(
-      `/api/chats/${currentChatId}/messages`,
+      `/api/chats/${chatId}/messages`,
       { message: text },
       (eventName, data) => {
         if (eventName === "token") {
           accumulated += data.text;
           assistantBubble.textContent = accumulated;
-          messagesEl.scrollTop = messagesEl.scrollHeight;
+          if (assistantBubble.isConnected) messagesEl.scrollTop = messagesEl.scrollHeight;
         } else if (eventName === "done") {
           assistantBubble.textContent = data.answer;
           const sourcesEl = renderSources(data.sources);
@@ -173,32 +198,30 @@ const Chat = (function () {
           if (data.message_id) {
             assistantBubble.parentElement.appendChild(renderFeedbackControls(data.message_id, null));
           }
-          setComposerEnabled(true);
-          composerInput.focus();
-          Sidebar.touchChat(currentChatId, { updated_at: new Date().toISOString() });
-          // Title may have been set server-side from the first message.
-          API.get(`/api/chats/${currentChatId}`).then((chat) => {
-            titleInput.value = chat.title;
-            Sidebar.touchChat(currentChatId, { title: chat.title });
+          finish();
+          API.get(`/api/chats/${chatId}`).then((chat) => {
+            if (currentChatId === chatId) titleInput.value = chat.title;
+            Sidebar.touchChat(chatId, { title: chat.title, updated_at: chat.updated_at });
           });
         } else if (eventName === "error") {
           assistantBubble.parentElement.classList.add("message-error");
           assistantBubble.textContent = `Error: ${data.message}`;
-          setComposerEnabled(true);
+          finish();
         }
       },
       (err) => {
         assistantBubble.parentElement.classList.add("message-error");
         assistantBubble.textContent = `Error: ${err.message}`;
-        setComposerEnabled(true);
+        finish();
       }
     );
   }
 
   async function renameCurrentChat(title) {
     if (!currentChatId || !title.trim()) return;
-    const chat = await API.patch(`/api/chats/${currentChatId}`, { title: title.trim() });
-    Sidebar.touchChat(currentChatId, { title: chat.title });
+    const chatId = currentChatId;
+    const chat = await API.patch(`/api/chats/${chatId}`, { title: title.trim() });
+    Sidebar.touchChat(chatId, { title: chat.title });
   }
 
   return { load, send, renameCurrentChat, getCurrentChatId: () => currentChatId };

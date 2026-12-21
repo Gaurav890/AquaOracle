@@ -102,7 +102,7 @@
       return;
     }
     lastLogsCount = rows.length;
-    logsPageInfo.textContent = `Rows ${logsOffset + 1}–${logsOffset + rows.length}`;
+    logsPageInfo.textContent = rows.length === 0 ? "No results" : `Rows ${logsOffset + 1}–${logsOffset + rows.length}`;
     logsPrevBtn.disabled = logsOffset === 0;
     logsNextBtn.disabled = rows.length < LOGS_LIMIT;
 
@@ -121,7 +121,7 @@
       tr.innerHTML = `
         <td>${fmtDate(log.created_at)}</td>
         <td class="eval-cell-text">${esc(log.chat_title || "(untitled)")}</td>
-        <td class="eval-cell-text">${esc(log.question)}</td>
+        <td class="eval-cell-text"><button class="query-link">${esc(log.question)}</button></td>
         <td>${esc(log.provider.toUpperCase())}${log.model ? " / " + esc(log.model) : ""}</td>
         <td>${fmtMs(log.budget.total_ms)}</td>
         <td>${groundednessBadge(groundedRate)}</td>
@@ -167,12 +167,12 @@
         ${log.containment ? detailGrid(log.containment) : "<div>Nothing deviated — normal completion.</div>"}
       </div>
     `;
-    detailModal.classList.add("open");
+    detailModal.showModal();
   }
 
-  document.getElementById("log-detail-close").addEventListener("click", () => detailModal.classList.remove("open"));
+  document.getElementById("log-detail-close").addEventListener("click", () => detailModal.close());
   detailModal.addEventListener("click", (e) => {
-    if (e.target === detailModal) detailModal.classList.remove("open");
+    if (e.target === detailModal) detailModal.close();
   });
 
   logsPrevBtn.addEventListener("click", () => {

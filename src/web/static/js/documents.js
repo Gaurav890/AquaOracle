@@ -13,9 +13,13 @@ const Documents = (function () {
   function render(docs) {
     listEl.innerHTML = "";
     if (docs.length === 0) {
-      listEl.innerHTML = '<div class="doc-drawer-empty">No documents in this chat yet.</div>';
+      listEl.innerHTML = '<div class="doc-drawer-empty">No PDFs attached. This chat searches your shared library and any PDFs imported from the command line.</div>';
       return;
     }
+    const scope = document.createElement("p");
+    scope.className = "scope-note";
+    scope.textContent = "This chat searches only the attached PDFs.";
+    listEl.appendChild(scope);
     for (const doc of docs) {
       const item = document.createElement("div");
       item.className = "doc-item";
@@ -49,7 +53,7 @@ const Documents = (function () {
       shareLabel.appendChild(document.createTextNode("Shared"));
       actions.appendChild(shareLabel);
 
-      const removeBtn = document.createElement("span");
+      const removeBtn = document.createElement("button");
       removeBtn.className = "doc-item-remove";
       removeBtn.textContent = "Remove from chat";
       removeBtn.style.cursor = "pointer";
@@ -66,14 +70,15 @@ const Documents = (function () {
 
   async function load(chatId) {
     currentChatId = chatId;
+    listEl.replaceChildren();
     toggleBtn.disabled = !chatId;
     if (!chatId) {
       listEl.innerHTML = "";
-      drawer.classList.remove("open");
+      close();
       return;
     }
     const docs = await API.get(`/api/chats/${chatId}/documents`);
-    render(docs);
+    if (chatId === currentChatId) render(docs);
   }
 
   async function uploadFile(file) {
@@ -92,10 +97,20 @@ const Documents = (function () {
     }
   }
 
-  toggleBtn.addEventListener("click", () => {
-    drawer.classList.toggle("open");
-  });
-  closeBtn.addEventListener("click", () => drawer.classList.remove("open"));
+  function open() {
+    if (!currentChatId) return;
+    drawer.classList.add("open");
+    toggleBtn.setAttribute("aria-expanded", "true");
+    closeBtn.focus();
+  }
+  function close() {
+    drawer.classList.remove("open");
+    toggleBtn.setAttribute("aria-expanded", "false");
+    if (drawer.contains(document.activeElement)) toggleBtn.focus();
+  }
+  toggleBtn.addEventListener("click", () => drawer.classList.contains("open") ? close() : open());
+  closeBtn.addEventListener("click", close);
+  drawer.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
 
   uploadInput.addEventListener("change", () => uploadFile(uploadInput.files[0]));
   uploadZone.addEventListener("dragover", (e) => e.preventDefault());
@@ -105,5 +120,5 @@ const Documents = (function () {
     if (file) uploadFile(file);
   });
 
-  return { load };
+  return { load, open };
 })();

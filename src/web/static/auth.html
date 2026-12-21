@@ -3,34 +3,41 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AquaOracle</title>
+  <title>AquaOracle · Account</title>
   <link rel="stylesheet" href="/css/tokens.css" />
   <link rel="stylesheet" href="/css/base.css" />
   <link rel="stylesheet" href="/css/components.css" />
 </head>
 <body>
   <div class="auth-page">
+    <section class="auth-cover">
+      <div class="wordmark"><i class="brand-mark" aria-hidden="true"></i>AquaOracle</div>
+      <div class="cover-copy">
+        <h1>Ask your<br><em>documents.</em></h1>
+        <p>Explore your PDFs and trace each answer back to the page it came from.</p>
+      </div>
+    </section>
+    <main class="auth-panel">
     <div class="auth-card">
-      <div class="auth-brand"><span class="accent">&gt;</span> AquaOracle</div>
-      <div class="auth-subtitle">Local retrieval-augmented Q&amp;A over your documents.</div>
-
+      <h2 id="auth-heading">Welcome back.</h2>
+      <p class="auth-subtitle" id="auth-subtitle">Log in to your research workspace.</p>
       <div class="auth-tabs">
-        <div class="auth-tab active" data-tab="login">Log in</div>
-        <div class="auth-tab" data-tab="signup">Sign up</div>
+        <button type="button" class="auth-tab active" aria-pressed="true" data-tab="login">Log in</button>
+        <button type="button" class="auth-tab" aria-pressed="false" data-tab="signup">Sign up</button>
       </div>
 
-      <div class="auth-error error-text" id="auth-error"></div>
+      <div class="auth-error error-text" id="auth-error" role="alert"></div>
 
       <form id="login-form">
         <div class="auth-field">
           <label for="login-email">Email</label>
-          <input type="email" id="login-email" required autocomplete="email" />
+          <input type="email" id="login-email" placeholder="you@example.com" required autocomplete="email" />
         </div>
         <div class="auth-field">
           <label for="login-password">Password</label>
           <input type="password" id="login-password" required autocomplete="current-password" />
         </div>
-        <button type="submit" class="btn btn-primary auth-submit">Log in</button>
+        <button type="submit" class="btn btn-primary auth-submit">Log in <span aria-hidden="true">→</span></button>
       </form>
 
       <form id="signup-form" style="display: none">
@@ -40,15 +47,16 @@
         </div>
         <div class="auth-field">
           <label for="signup-email">Email</label>
-          <input type="email" id="signup-email" required autocomplete="email" />
+          <input type="email" id="signup-email" placeholder="you@example.com" required autocomplete="email" />
         </div>
         <div class="auth-field">
           <label for="signup-password">Password</label>
-          <input type="password" id="signup-password" required minlength="8" autocomplete="new-password" />
+          <input type="password" id="signup-password" placeholder="At least 8 characters" required minlength="8" autocomplete="new-password" />
         </div>
-        <button type="submit" class="btn btn-primary auth-submit">Create account</button>
+        <button type="submit" class="btn btn-primary auth-submit">Create account <span aria-hidden="true">→</span></button>
       </form>
     </div>
+    </main>
   </div>
 
   <script src="/js/api.js"></script>
