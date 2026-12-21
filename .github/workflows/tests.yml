@@ -1,0 +1,58 @@
+name: Pull request tests
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Unit and live integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      ollama:
+        image: ollama/ollama:0.6.8
+        ports:
+          - 11434:11434
+        options: >-
+          --health-cmd "ollama list"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      OLLAMA_LLM_MODEL: qwen2.5:0.5b
+      OLLAMA_EMBED_MODEL: nomic-embed-text
+      OMP_NUM_THREADS: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install CPU dependencies and test tools
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0
+          python -m pip install . 'pytest>=7,<8' 'pytest-asyncio>=0.21,<0.22' 'pytest-cov>=4,<5'
+
+      - name: Prepare local test models
+        env:
+          OLLAMA_CONTAINER: ${{ job.services.ollama.id }}
+        run: |
+          docker exec "$OLLAMA_CONTAINER" ollama pull "$OLLAMA_EMBED_MODEL"
+          docker exec "$OLLAMA_CONTAINER" ollama pull "$OLLAMA_LLM_MODEL"
+
+      - name: Run unit tests
+        run: python -m pytest tests/unit
+
+      - name: Run live PDF integration tests
+        run: python -m pytest tests/integration

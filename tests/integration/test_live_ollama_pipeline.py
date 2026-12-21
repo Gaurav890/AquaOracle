@@ -12,6 +12,7 @@ Skips itself (rather than failing) if Ollama isn't reachable, so it's safe
 to leave in a normal `pytest tests/` sweep too.
 """
 
+import os
 import socket
 import pymupdf
 
@@ -29,7 +30,8 @@ def _ollama_reachable() -> bool:
 
 
 pytestmark = pytest.mark.skipif(
-    not _ollama_reachable(), reason="Ollama is not reachable on localhost:11434 — start it to run this test"
+    not os.environ.get("GITHUB_ACTIONS") and not _ollama_reachable(),
+    reason="Ollama is not reachable on localhost:11434 — start it to run this test"
 )
 
 
